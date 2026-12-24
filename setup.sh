@@ -69,12 +69,60 @@ StartupWMClass=Antigravitymultilauncher
     echo "Note: For best per-profile keyring isolation on Linux, install dbus (e.g. sudo apt install dbus-user-session gnome-keyring)."
   fi
 elif [ "$OS_NAME" = "Darwin" ]; then
-  echo "==> Creating macOS launcher shortcut..."
+  echo "==> Creating macOS app bundle and Desktop shortcut..."
   APP_DIR="$HOME/Applications"
-  mkdir -p "$APP_DIR"
-  CMD_PATH="$APP_DIR/Antigravity Multi.command"
-  printf '#!/usr/bin/env bash\nexec "%s/run.sh" "$@"\n' "$SCRIPT_DIR" > "$CMD_PATH"
-  chmod +x "$CMD_PATH"
+  APP_BUNDLE="$APP_DIR/Antigravity Multi.app"
+  CONTENTS_DIR="$APP_BUNDLE/Contents"
+  MACOS_DIR="$CONTENTS_DIR/MacOS"
+  RES_DIR="$CONTENTS_DIR/Resources"
+  mkdir -p "$MACOS_DIR" "$RES_DIR"
+
+  cat > "$MACOS_DIR/AntigravityMulti" <<EOF
+#!/usr/bin/env bash
+exec "$SCRIPT_DIR/run.sh" "\$@"
+EOF
+  chmod +x "$MACOS_DIR/AntigravityMulti"
+
+  cat > "$CONTENTS_DIR/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Antigravity Multi</string>
+  <key>CFBundleDisplayName</key>
+  <string>Antigravity Multi</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.nitinsingh.antigravity-multi</string>
+  <key>CFBundleVersion</key>
+  <string>1.0.0</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleExecutable</key>
+  <string>AntigravityMulti</string>
+  <key>CFBundleIconFile</key>
+  <string>icon</string>
+</dict>
+</plist>
+EOF
+
+  if [ -f "$ICON_SRC" ] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+    ICONSET_DIR="$(mktemp -d)/icon.iconset"
+    mkdir -p "$ICONSET_DIR"
+    for sz in 16 32 128 256 512; do
+      sips -z "$sz" "$sz" "$ICON_SRC" --out "$ICONSET_DIR/icon_${sz}x${sz}.png" >/dev/null 2>&1 || true
+      sz2=$((sz * 2))
+      if [ "$sz2" -le 1024 ]; then
+        sips -z "$sz2" "$sz2" "$ICON_SRC" --out "$ICONSET_DIR/icon_${sz}x${sz}@2x.png" >/dev/null 2>&1 || true
+      fi
+    done
+    iconutil -c icns "$ICONSET_DIR" -o "$RES_DIR/icon.icns" >/dev/null 2>&1 || true
+    rm -rf "$(dirname "$ICONSET_DIR")"
+  fi
+
+  if [ -d "$HOME/Desktop" ]; then
+    ln -sfn "$APP_BUNDLE" "$HOME/Desktop/Antigravity Multi.app"
+  fi
 fi
 
 echo "==> Running unit tests..."
@@ -86,5 +134,5 @@ echo "  $SCRIPT_DIR/run.sh"
 if [ "$OS_NAME" = "Linux" ]; then
   echo "  (or double-click 'Antigravity Multi' on your Desktop)"
 elif [ "$OS_NAME" = "Darwin" ]; then
-  echo "  (or open ~/Applications/'Antigravity Multi.command')"
+  echo "  (or double-click 'Antigravity Multi' on your Desktop / ~/Applications)"
 fi

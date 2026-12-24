@@ -34,6 +34,10 @@ $WshShell = New-Object -ComObject WScript.Shell
 $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
 $Shortcut.TargetPath = Join-Path $ScriptDir "run.bat"
 $Shortcut.WorkingDirectory = $ScriptDir
+$IconPath = Join-Path $ScriptDir "assets\icon.ico"
+if (Test-Path $IconPath) {
+    $Shortcut.IconLocation = "$IconPath,0"
+}
 $Shortcut.Description = "Multi-account isolated Antigravity launcher"
 $Shortcut.Save()
 
