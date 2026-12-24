@@ -220,6 +220,62 @@ class TestCore(unittest.TestCase):
             self.assertTrue(secret_file.is_file())
             self.assertEqual(secret_file.read_text(encoding="utf-8"), "print('safe')\n")
 
+    def test_web_hub_cli_history_syncs_with_desktop_shared_pool(self) -> None:
+        def init_db(path: Path, rows: list[tuple[str, str, str, str]]) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            con = sqlite3.connect(str(path))
+            con.execute(
+                "CREATE TABLE conversation_summaries ("
+                "conversation_id TEXT PRIMARY KEY, "
+                "title TEXT NOT NULL, "
+                "app_data_dir TEXT NOT NULL, "
+                "last_modified_time TEXT NOT NULL)"
+            )
+            con.executemany(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)",
+                rows,
+            )
+            con.commit()
+            con.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = ensure_profile_count(LauncherConfig(share_history=True), 2, root)
+            p1, p2 = cfg.profiles[0], cfg.profiles[1]
+
+            # Seed a Web Hub conversation file and summary DB row in profile 2
+            cli_conv = p2.home_dir(root) / ".gemini" / "antigravity-cli" / "conversations"
+            cli_conv.mkdir(parents=True, exist_ok=True)
+            (cli_conv / "hub-chat.db").write_text("hub", encoding="utf-8")
+
+            p1_desktop_db = p1.home_dir(root) / ".gemini" / "antigravity" / "conversation_summaries.db"
+            p2_cli_db = p2.home_dir(root) / ".gemini" / "antigravity-cli" / "conversation_summaries.db"
+            init_db(p1_desktop_db, [("d1", "Desktop Chat", "antigravity", "2026-12-25 01:00:00")])
+            init_db(p2_cli_db, [("h1", "Web Hub Chat", "antigravity-cli", "2026-12-25 02:00:00")])
+
+            sync_all_profiles_history(cfg, root)
+
+            # Both Desktop and Web Hub dirs should point to the same shared conversations pool
+            self.assertTrue((p1.home_dir(root) / ".gemini" / "antigravity-cli" / "conversations").is_symlink())
+            self.assertEqual(
+                (p1.home_dir(root) / ".gemini" / "antigravity-cli" / "conversations" / "hub-chat.db").read_text(encoding="utf-8"),
+                "hub",
+            )
+
+            # Both summary DBs should have both conversations with their own app_data_dir value
+            for db_path, expected_dir in (
+                (p1_desktop_db, "antigravity"),
+                (p2_cli_db, "antigravity-cli"),
+                (p1.home_dir(root) / ".gemini" / "antigravity-cli" / "conversation_summaries.db", "antigravity-cli"),
+            ):
+                con = sqlite3.connect(str(db_path))
+                rows = {r[0]: (r[1], r[2]) for r in con.execute("SELECT conversation_id, title, app_data_dir FROM conversation_summaries").fetchall()}
+                con.close()
+                self.assertEqual(rows, {
+                    "d1": ("Desktop Chat", expected_dir),
+                    "h1": ("Web Hub Chat", expected_dir),
+                })
+
 
 if __name__ == "__main__":
     unittest.main()

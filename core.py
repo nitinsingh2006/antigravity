@@ -280,6 +280,9 @@ def ensure_shared_history(profile: Profile, root: Path = DEFAULT_PROFILES_ROOT) 
         (home / ".gemini" / "antigravity" / "conversations", sroot / "antigravity" / "conversations"),
         (home / ".gemini" / "antigravity" / "brain", sroot / "antigravity" / "brain"),
         (home / ".gemini" / "antigravity" / "annotations", sroot / "antigravity" / "annotations"),
+        (home / ".gemini" / "antigravity-cli" / "conversations", sroot / "antigravity" / "conversations"),
+        (home / ".gemini" / "antigravity-cli" / "brain", sroot / "antigravity" / "brain"),
+        (home / ".gemini" / "antigravity-cli" / "annotations", sroot / "antigravity" / "annotations"),
         (home / ".gemini" / "config" / "projects", sroot / "config" / "projects"),
     ]
 
@@ -309,7 +312,11 @@ def ensure_shared_history(profile: Profile, root: Path = DEFAULT_PROFILES_ROOT) 
                 shutil.copytree(shared_path, local_path, dirs_exist_ok=True)
 
 
-def merge_summary_db(src_db: Path, dst_db: Path) -> None:
+def merge_summary_db(
+    src_db: Path,
+    dst_db: Path,
+    target_app_data_dir: Optional[str] = None,
+) -> None:
     """Merge conversation_summaries rows from src_db into dst_db, keeping newer rows."""
     if not src_db.is_file():
         return
@@ -317,7 +324,16 @@ def merge_summary_db(src_db: Path, dst_db: Path) -> None:
     if not dst_db.is_file():
         try:
             shutil.copy2(src_db, dst_db)
-        except OSError:
+            if target_app_data_dir:
+                con = sqlite3.connect(str(dst_db), timeout=5.0)
+                try:
+                    cols = {r[1] for r in con.execute("PRAGMA table_info(conversation_summaries)").fetchall()}
+                    if "app_data_dir" in cols:
+                        con.execute("UPDATE conversation_summaries SET app_data_dir = ?", (target_app_data_dir,))
+                        con.commit()
+                finally:
+                    con.close()
+        except (sqlite3.Error, OSError):
             pass
         return
 
@@ -356,6 +372,7 @@ def merge_summary_db(src_db: Path, dst_db: Path) -> None:
         placeholders = ", ".join("?" for _ in common_cols)
         cid_idx = common_cols.index("conversation_id")
         mod_idx = common_cols.index("last_modified_time")
+        app_idx = common_cols.index("app_data_dir") if "app_data_dir" in common_cols else -1
 
         existing = {
             r[0]: r[1]
@@ -369,7 +386,12 @@ def merge_summary_db(src_db: Path, dst_db: Path) -> None:
             cid = row[cid_idx]
             mod_time = row[mod_idx]
             if cid not in existing or str(mod_time) > str(existing[cid]):
-                to_upsert.append(row)
+                if target_app_data_dir and app_idx >= 0:
+                    row_list = list(row)
+                    row_list[app_idx] = target_app_data_dir
+                    to_upsert.append(tuple(row_list))
+                else:
+                    to_upsert.append(row)
 
         if to_upsert:
             dst_con.executemany(
@@ -392,13 +414,19 @@ def sync_profile_summary_db(
     push: bool = True,
     pull: bool = True,
 ) -> None:
-    """Safely sync conversation_summaries.db between a profile and shared store."""
-    profile_db = profile.home_dir(root) / ".gemini" / "antigravity" / "conversation_summaries.db"
+    """Safely sync conversation_summaries.db for both Desktop and Web Hub with shared store."""
     shared_db = shared_dir(root) / "antigravity" / "conversation_summaries.db"
-    if push and profile_db.is_file():
-        merge_summary_db(profile_db, shared_db)
+    targets = (
+        ("antigravity", profile.home_dir(root) / ".gemini" / "antigravity" / "conversation_summaries.db"),
+        ("antigravity-cli", profile.home_dir(root) / ".gemini" / "antigravity-cli" / "conversation_summaries.db"),
+    )
+    if push:
+        for _app_dir, profile_db in targets:
+            if profile_db.is_file():
+                merge_summary_db(profile_db, shared_db)
     if pull and shared_db.is_file():
-        merge_summary_db(shared_db, profile_db)
+        for app_dir, profile_db in targets:
+            merge_summary_db(shared_db, profile_db, target_app_data_dir=app_dir)
 
 
 def sync_all_profiles_history(
