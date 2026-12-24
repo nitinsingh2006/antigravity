@@ -75,6 +75,14 @@ class TestCore(unittest.TestCase):
             self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", env)
             self.assertNotIn("GNOME_KEYRING_CONTROL", env)
 
+            # Nested launch (PATH already contains shim_dir) must not recurse
+            nested_env = build_isolated_env(
+                profile,
+                base_env={"HOME": "/home/real", "PATH": f"{expected_bin}:/usr/bin"},
+                root=root,
+            )
+            self.assertEqual(nested_env["AGY_ORIG_PATH"], "/usr/bin")
+
     def test_ensure_browser_shims_creates_executables(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

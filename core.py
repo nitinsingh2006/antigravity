@@ -586,8 +586,15 @@ def build_isolated_env(
     shim_dir = root / "bin"
     orig_path = source_env.get("PATH", "")
     sep = os.pathsep
+    # Strip shim_dir from saved PATH so shims never recurse into themselves
+    cleaned_parts = [p for p in orig_path.split(sep) if p and p != str(shim_dir)]
+    cleaned_orig_path = sep.join(cleaned_parts)
+    if cleaned_orig_path:
+        env["AGY_ORIG_PATH"] = cleaned_orig_path
+    else:
+        env.pop("AGY_ORIG_PATH", None)
     if not IS_WINDOWS:
-        env["PATH"] = f"{shim_dir}{sep}{orig_path}" if orig_path else str(shim_dir)
+        env["PATH"] = f"{shim_dir}{sep}{cleaned_orig_path}" if cleaned_orig_path else str(shim_dir)
         env["BROWSER"] = str(shim_dir / "xdg-open")
 
     # Prevent GTK/Electron UI thread stalls on AT-SPI inside isolated D-Bus sessions
@@ -761,6 +768,12 @@ class ProcessManager:
         if self.is_running(profile.id):
             return self._procs[profile.id].pid
 
+        if not cfg.agy_path or not Path(cfg.agy_path).is_file():
+            raise ValueError(
+                "Antigravity CLI ('agy') was not found on this system. "
+                "Install the 'agy' CLI to use Web Hub, or click 'Launch App' for Desktop mode."
+            )
+
         _create_profile_dirs(profile, self.root)
         link_user_folders(profile, self.root)
         if cfg.share_history:
@@ -839,6 +852,10 @@ class ProcessManager:
                     os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
                 except OSError:
                     proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
         except OSError:
             pass
         self._procs.pop(profile_id, None)
