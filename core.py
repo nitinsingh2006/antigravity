@@ -1,0 +1,727 @@
+"""Core profile and process management for Antigravity Multi-Launcher."""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import shutil
+import signal
+import sqlite3
+import subprocess
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional
+
+
+IS_WINDOWS = platform.system() == "Windows"
+IS_MACOS = platform.system() == "Darwin"
+IS_LINUX = platform.system() == "Linux"
+
+DEFAULT_PROFILES_ROOT = Path.home() / ".antigravity-profiles"
+
+
+def _binary_candidates() -> List[Path]:
+    """Return common Antigravity executable locations for the current OS."""
+    if IS_MACOS:
+        return [
+            Path("/Applications/Antigravity.app/Contents/MacOS/Antigravity"),
+            Path.home() / "Applications" / "Antigravity.app" / "Contents" / "MacOS" / "Antigravity",
+        ]
+    if IS_WINDOWS:
+        candidates: List[Path] = []
+        local_app = os.environ.get("LOCALAPPDATA")
+        prog_files = os.environ.get("ProgramFiles")
+        if local_app:
+            candidates.append(Path(local_app) / "Programs" / "Antigravity" / "Antigravity.exe")
+        if prog_files:
+            candidates.append(Path(prog_files) / "Antigravity" / "Antigravity.exe")
+        return candidates
+    return [
+        Path.home() / "Downloads" / "Antigravity" / "Antigravity-x64" / "antigravity",
+        Path("/opt/antigravity/antigravity"),
+        Path("/usr/bin/antigravity"),
+        Path("/usr/local/bin/antigravity"),
+    ]
+
+
+DEFAULT_BINARY_CANDIDATES = _binary_candidates()
+
+
+@dataclass
+class Profile:
+    """Represents an isolated Antigravity account profile."""
+
+    id: int
+    name: str
+    email_label: str = ""
+    hub_port: int = 4401
+
+    def profile_dir(self, root: Path = DEFAULT_PROFILES_ROOT) -> Path:
+        return root / f"profile_{self.id}"
+
+    def home_dir(self, root: Path = DEFAULT_PROFILES_ROOT) -> Path:
+        return self.profile_dir(root) / "home"
+
+    def user_data_dir(self, root: Path = DEFAULT_PROFILES_ROOT) -> Path:
+        return self.profile_dir(root) / "user-data"
+
+
+@dataclass
+class LauncherConfig:
+    """Persisted configuration for the multi-profile launcher."""
+
+    binary_path: str = ""
+    agy_path: str = ""
+    share_history: bool = True
+    preferred_browser: str = ""
+    profiles: List[Profile] = field(default_factory=list)
+
+
+def detect_antigravity_binary() -> str:
+    """Find the Antigravity desktop/IDE binary on the system."""
+    for candidate in _binary_candidates():
+        if candidate.is_file() and (IS_WINDOWS or os.access(candidate, os.X_OK)):
+            return str(candidate)
+    for name in ("antigravity", "Antigravity", "Antigravity.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return ""
+
+
+def detect_agy_binary() -> str:
+    """Find the agy CLI binary on the system."""
+    for name in ("agy", "agy.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    local_bin = Path.home() / ".local" / "bin" / ("agy.exe" if IS_WINDOWS else "agy")
+    if local_bin.is_file() and (IS_WINDOWS or os.access(local_bin, os.X_OK)):
+        return str(local_bin)
+    return ""
+
+
+def load_config(root: Path = DEFAULT_PROFILES_ROOT) -> LauncherConfig:
+    """Load launcher config from disk, or initialize defaults."""
+    config_path = root / "config.json"
+    if config_path.is_file():
+        try:
+            raw = json.loads(config_path.read_text(encoding="utf-8"))
+            profiles = [Profile(**p) for p in raw.get("profiles", [])]
+            cfg = LauncherConfig(
+                binary_path=raw.get("binary_path", "") or detect_antigravity_binary(),
+                agy_path=raw.get("agy_path", "") or detect_agy_binary(),
+                share_history=bool(raw.get("share_history", True)),
+                preferred_browser=raw.get("preferred_browser", ""),
+                profiles=profiles,
+            )
+            return cfg
+        except (OSError, ValueError, TypeError):
+            pass
+
+    return LauncherConfig(
+        binary_path=detect_antigravity_binary(),
+        agy_path=detect_agy_binary(),
+        profiles=[],
+    )
+
+
+def save_config(cfg: LauncherConfig, root: Path = DEFAULT_PROFILES_ROOT) -> None:
+    """Persist launcher config to disk."""
+    root.mkdir(parents=True, exist_ok=True)
+    config_path = root / "config.json"
+    payload = {
+        "binary_path": cfg.binary_path,
+        "agy_path": cfg.agy_path,
+        "share_history": cfg.share_history,
+        "preferred_browser": cfg.preferred_browser,
+        "profiles": [asdict(p) for p in cfg.profiles],
+    }
+    config_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def ensure_profile_count(
+    cfg: LauncherConfig, count: int, root: Path = DEFAULT_PROFILES_ROOT
+) -> LauncherConfig:
+    """Ensure at least `count` profiles exist and create their isolated dirs."""
+    if count < 1:
+        raise ValueError("Profile count must be at least 1.")
+
+    existing_by_id = {p.id: p for p in cfg.profiles}
+    updated: List[Profile] = []
+    for idx in range(1, count + 1):
+        profile = existing_by_id.get(
+            idx,
+            Profile(
+                id=idx,
+                name=f"Profile {idx}",
+                email_label="",
+                hub_port=4400 + idx,
+            ),
+        )
+        _create_profile_dirs(profile, root)
+        updated.append(profile)
+
+    # Keep any extra profiles above `count` if user had more previously
+    for pid, profile in sorted(existing_by_id.items()):
+        if pid > count:
+            updated.append(profile)
+
+    cfg.profiles = updated
+    save_config(cfg, root)
+    return cfg
+
+
+def _create_profile_dirs(profile: Profile, root: Path) -> None:
+    home = profile.home_dir(root)
+    (home / ".config" / "antigravity").mkdir(parents=True, exist_ok=True)
+    (home / ".local" / "share").mkdir(parents=True, exist_ok=True)
+    (home / ".cache").mkdir(parents=True, exist_ok=True)
+    (home / ".gemini" / "antigravity").mkdir(parents=True, exist_ok=True)
+    (home / ".gemini" / "config").mkdir(parents=True, exist_ok=True)
+    profile.user_data_dir(root).mkdir(parents=True, exist_ok=True)
+
+
+def shared_dir(root: Path = DEFAULT_PROFILES_ROOT) -> Path:
+    """Return root directory for chat history & projects shared across profiles."""
+    return root / "shared"
+
+
+def _merge_dir_into(src: Path, dst: Path) -> None:
+    """Move non-conflicting entries from src directory into dst directory."""
+    dst.mkdir(parents=True, exist_ok=True)
+    for item in src.iterdir():
+        target = dst / item.name
+        if not target.exists() and not target.is_symlink():
+            shutil.move(str(item), str(target))
+        elif item.is_dir() and target.is_dir() and not item.is_symlink():
+            _merge_dir_into(item, target)
+            try:
+                item.rmdir()
+            except OSError:
+                pass
+        else:
+            try:
+                if item.is_file() or item.is_symlink():
+                    # Keep newer file in dst
+                    if (
+                        item.is_file()
+                        and target.is_file()
+                        and item.stat().st_mtime > target.stat().st_mtime
+                    ):
+                        shutil.copy2(item, target)
+                    item.unlink()
+            except OSError:
+                pass
+
+
+def ensure_shared_history(profile: Profile, root: Path = DEFAULT_PROFILES_ROOT) -> None:
+    """Symlink conversations, brain, annotations, and projects to root/shared."""
+    _create_profile_dirs(profile, root)
+    sroot = shared_dir(root)
+    home = profile.home_dir(root)
+
+    mappings = [
+        (home / ".gemini" / "antigravity" / "conversations", sroot / "antigravity" / "conversations"),
+        (home / ".gemini" / "antigravity" / "brain", sroot / "antigravity" / "brain"),
+        (home / ".gemini" / "antigravity" / "annotations", sroot / "antigravity" / "annotations"),
+        (home / ".gemini" / "config" / "projects", sroot / "config" / "projects"),
+    ]
+
+    for local_path, shared_path in mappings:
+        shared_path.mkdir(parents=True, exist_ok=True)
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if local_path.is_symlink():
+            try:
+                if local_path.resolve() == shared_path.resolve():
+                    continue
+            except OSError:
+                pass
+            local_path.unlink()
+        elif local_path.exists():
+            if local_path.is_dir():
+                _merge_dir_into(local_path, shared_path)
+                shutil.rmtree(local_path, ignore_errors=True)
+            else:
+                local_path.unlink()
+
+        try:
+            local_path.symlink_to(shared_path)
+        except OSError:
+            # Windows without Developer Mode / admin rights may disallow symlinks
+            if not local_path.exists():
+                shutil.copytree(shared_path, local_path, dirs_exist_ok=True)
+
+
+def merge_summary_db(src_db: Path, dst_db: Path) -> None:
+    """Merge conversation_summaries rows from src_db into dst_db, keeping newer rows."""
+    if not src_db.is_file():
+        return
+    dst_db.parent.mkdir(parents=True, exist_ok=True)
+    if not dst_db.is_file():
+        try:
+            shutil.copy2(src_db, dst_db)
+        except OSError:
+            pass
+        return
+
+    src_con = None
+    dst_con = None
+    try:
+        src_con = sqlite3.connect(str(src_db), timeout=5.0)
+        dst_con = sqlite3.connect(str(dst_db), timeout=5.0)
+
+        src_tables = {
+            r[0]
+            for r in src_con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        dst_tables = {
+            r[0]
+            for r in dst_con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if "conversation_summaries" not in src_tables or "conversation_summaries" not in dst_tables:
+            return
+
+        src_cols = [
+            r[1] for r in src_con.execute("PRAGMA table_info(conversation_summaries)").fetchall()
+        ]
+        dst_cols = [
+            r[1] for r in dst_con.execute("PRAGMA table_info(conversation_summaries)").fetchall()
+        ]
+        common_cols = [c for c in src_cols if c in dst_cols]
+        if "conversation_id" not in common_cols or "last_modified_time" not in common_cols:
+            return
+
+        col_list = ", ".join(f"`{c}`" for c in common_cols)
+        placeholders = ", ".join("?" for _ in common_cols)
+        cid_idx = common_cols.index("conversation_id")
+        mod_idx = common_cols.index("last_modified_time")
+
+        existing = {
+            r[0]: r[1]
+            for r in dst_con.execute(
+                "SELECT conversation_id, last_modified_time FROM conversation_summaries"
+            ).fetchall()
+        }
+
+        to_upsert = []
+        for row in src_con.execute(f"SELECT {col_list} FROM conversation_summaries").fetchall():
+            cid = row[cid_idx]
+            mod_time = row[mod_idx]
+            if cid not in existing or str(mod_time) > str(existing[cid]):
+                to_upsert.append(row)
+
+        if to_upsert:
+            dst_con.executemany(
+                f"INSERT OR REPLACE INTO conversation_summaries ({col_list}) VALUES ({placeholders})",
+                to_upsert,
+            )
+            dst_con.commit()
+    except (sqlite3.Error, OSError):
+        pass
+    finally:
+        if src_con is not None:
+            src_con.close()
+        if dst_con is not None:
+            dst_con.close()
+
+
+def sync_profile_summary_db(
+    profile: Profile,
+    root: Path = DEFAULT_PROFILES_ROOT,
+    push: bool = True,
+    pull: bool = True,
+) -> None:
+    """Safely sync conversation_summaries.db between a profile and shared store."""
+    profile_db = profile.home_dir(root) / ".gemini" / "antigravity" / "conversation_summaries.db"
+    shared_db = shared_dir(root) / "antigravity" / "conversation_summaries.db"
+    if push and profile_db.is_file():
+        merge_summary_db(profile_db, shared_db)
+    if pull and shared_db.is_file():
+        merge_summary_db(shared_db, profile_db)
+
+
+def sync_all_profiles_history(
+    cfg: LauncherConfig,
+    root: Path = DEFAULT_PROFILES_ROOT,
+    running_ids: Optional[set[int]] = None,
+) -> int:
+    """Link shared dirs and sync summary DBs for all stopped profiles."""
+    if not cfg.share_history:
+        return 0
+    active = running_ids or set()
+    synced = 0
+    for profile in cfg.profiles:
+        ensure_shared_history(profile, root)
+        if profile.id not in active:
+            sync_profile_summary_db(profile, root, push=True, pull=False)
+    for profile in cfg.profiles:
+        if profile.id not in active:
+            sync_profile_summary_db(profile, root, push=False, pull=True)
+            synced += 1
+    return synced
+
+
+def _restore_host_env_snippet() -> str:
+    return (
+        'if [ -n "${AGY_ORIG_HOME:-}" ]; then export HOME="$AGY_ORIG_HOME"; fi\n'
+        'if [ -n "${AGY_ORIG_DBUS_SESSION_BUS_ADDRESS:-}" ]; then '
+        'export DBUS_SESSION_BUS_ADDRESS="$AGY_ORIG_DBUS_SESSION_BUS_ADDRESS"; '
+        'else unset DBUS_SESSION_BUS_ADDRESS; fi\n'
+        'if [ -n "${AGY_ORIG_GNOME_KEYRING_CONTROL:-}" ]; then '
+        'export GNOME_KEYRING_CONTROL="$AGY_ORIG_GNOME_KEYRING_CONTROL"; '
+        'else unset GNOME_KEYRING_CONTROL; fi\n'
+        'if [ -n "${AGY_ORIG_XDG_CONFIG_HOME:-}" ]; then '
+        'export XDG_CONFIG_HOME="$AGY_ORIG_XDG_CONFIG_HOME"; '
+        'else unset XDG_CONFIG_HOME; fi\n'
+        'if [ -n "${AGY_ORIG_XDG_DATA_HOME:-}" ]; then '
+        'export XDG_DATA_HOME="$AGY_ORIG_XDG_DATA_HOME"; '
+        'else unset XDG_DATA_HOME; fi\n'
+        'if [ -n "${AGY_ORIG_XDG_CACHE_HOME:-}" ]; then '
+        'export XDG_CACHE_HOME="$AGY_ORIG_XDG_CACHE_HOME"; '
+        'else unset XDG_CACHE_HOME; fi\n'
+        'if [ -n "${AGY_ORIG_PATH:-}" ]; then export PATH="$AGY_ORIG_PATH"; fi\n'
+    )
+
+
+def ensure_browser_shims(
+    root: Path = DEFAULT_PROFILES_ROOT,
+    preferred_browser: str = "",
+) -> Path:
+    """Create Linux xdg-open and gio shims that open login URLs in the host browser."""
+    bin_dir = root / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    if IS_WINDOWS or IS_MACOS:
+        return bin_dir
+
+    restore = _restore_host_env_snippet()
+    real_xdg_open = shutil.which("xdg-open") or "/usr/bin/xdg-open"
+    real_gio = shutil.which("gio") or "/usr/bin/gio"
+
+    browser_bin = ""
+    if preferred_browser:
+        browser_bin = shutil.which(preferred_browser) or (
+            preferred_browser if Path(preferred_browser).is_file() else ""
+        )
+
+    open_in_browser = ""
+    gio_open_in_browser = ""
+    if browser_bin:
+        open_in_browser = (
+            f'if [ -x "{browser_bin}" ]; then\n'
+            '  case "${1:-}" in\n'
+            '    http://*|https://*)\n'
+            f'      exec "{browser_bin}" "$@"\n'
+            "      ;;\n"
+            "  esac\n"
+            "fi\n"
+        )
+        gio_open_in_browser = (
+            '  target="${2:-}"\n'
+            f'  if [ -x "{browser_bin}" ]; then\n'
+            '    case "$target" in\n'
+            '      http://*|https://*)\n'
+            f'        exec "{browser_bin}" "${{@:2}}"\n'
+            "        ;;\n"
+            "    esac\n"
+            "  fi\n"
+        )
+
+    xdg_shim = bin_dir / "xdg-open"
+    xdg_shim.write_text(
+        f"#!/usr/bin/env bash\nset -euo pipefail\n{restore}{open_in_browser}exec \"{real_xdg_open}\" \"$@\"\n",
+        encoding="utf-8",
+    )
+    xdg_shim.chmod(0o755)
+
+    gio_shim = bin_dir / "gio"
+    gio_shim.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'if [ "${1:-}" = "open" ]; then\n'
+        f"{restore}{gio_open_in_browser}"
+        "fi\n"
+        f'exec "{real_gio}" "$@"\n',
+        encoding="utf-8",
+    )
+    gio_shim.chmod(0o755)
+    return bin_dir
+
+
+def _cleanup_stale_locks(user_data_dir: Path) -> None:
+    """Remove stale Chromium singleton locks left by an unclean exit."""
+    for name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        lock_path = user_data_dir / name
+        if lock_path.is_symlink() or lock_path.exists():
+            try:
+                lock_path.unlink()
+            except OSError:
+                pass
+
+
+def build_isolated_env(
+    profile: Profile,
+    base_env: Optional[Dict[str, str]] = None,
+    root: Path = DEFAULT_PROFILES_ROOT,
+) -> Dict[str, str]:
+    """Build environment variables that isolate HOME and XDG paths per profile."""
+    source_env = dict(base_env if base_env is not None else os.environ)
+    env = dict(source_env)
+
+    # Preserve real host env so browser-open shims (xdg-open / gio open) work
+    orig_mapping = {
+        "AGY_ORIG_HOME": "HOME",
+        "AGY_ORIG_DBUS_SESSION_BUS_ADDRESS": "DBUS_SESSION_BUS_ADDRESS",
+        "AGY_ORIG_GNOME_KEYRING_CONTROL": "GNOME_KEYRING_CONTROL",
+        "AGY_ORIG_XDG_CONFIG_HOME": "XDG_CONFIG_HOME",
+        "AGY_ORIG_XDG_DATA_HOME": "XDG_DATA_HOME",
+        "AGY_ORIG_XDG_CACHE_HOME": "XDG_CACHE_HOME",
+        "AGY_ORIG_PATH": "PATH",
+    }
+    for dest_key, src_key in orig_mapping.items():
+        if src_key in source_env:
+            env[dest_key] = source_env[src_key]
+        else:
+            env.pop(dest_key, None)
+
+    home = profile.home_dir(root)
+    env["HOME"] = str(home)
+    if IS_WINDOWS:
+        env["USERPROFILE"] = str(home)
+        env["APPDATA"] = str(home / "AppData" / "Roaming")
+        env["LOCALAPPDATA"] = str(home / "AppData" / "Local")
+    else:
+        env["XDG_CONFIG_HOME"] = str(home / ".config")
+        env["XDG_DATA_HOME"] = str(home / ".local" / "share")
+        env["XDG_CACHE_HOME"] = str(home / ".cache")
+
+    shim_dir = root / "bin"
+    orig_path = source_env.get("PATH", "")
+    sep = os.pathsep
+    if not IS_WINDOWS:
+        env["PATH"] = f"{shim_dir}{sep}{orig_path}" if orig_path else str(shim_dir)
+        env["BROWSER"] = str(shim_dir / "xdg-open")
+
+    # Prevent GTK/Electron UI thread stalls on AT-SPI inside isolated D-Bus sessions
+    if IS_LINUX:
+        env["NO_AT_BRIDGE"] = "1"
+        env["GTK_A11Y"] = "none"
+
+    # Prevent sharing host D-Bus / GNOME keyring across profiles
+    env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    env.pop("GNOME_KEYRING_CONTROL", None)
+    return env
+
+
+def build_desktop_command(
+    binary_path: str,
+    profile: Profile,
+    root: Path = DEFAULT_PROFILES_ROOT,
+    use_dbus_session: Optional[bool] = None,
+) -> List[str]:
+    """Build the command to launch an isolated Antigravity desktop/IDE instance."""
+    if not binary_path:
+        raise ValueError("Antigravity binary path is not configured.")
+
+    app_cmd = [
+        binary_path,
+        "--no-sandbox",
+    ]
+    if IS_LINUX:
+        app_cmd.append("--disable-gpu-sandbox")
+        # Avoid GNOME Wayland ping freezes ("Is Not Responding") with isolated D-Bus sessions
+        if os.environ.get("DISPLAY"):
+            app_cmd.append("--ozone-platform=x11")
+    app_cmd.extend([
+        f"--user-data-dir={profile.user_data_dir(root)}",
+        "--new-window",
+    ])
+
+    if not IS_WINDOWS and use_dbus_session is not False:
+        dbus_bin = shutil.which("dbus-run-session") if IS_LINUX or use_dbus_session is True else None
+        if use_dbus_session is True and not dbus_bin:
+            dbus_bin = "dbus-run-session"
+        if dbus_bin:
+            # Each profile gets its own private D-Bus + unlocked gnome-keyring inside HOME
+            unlock_and_exec = (
+                'printf "\\n" | gnome-keyring-daemon --unlock --components=secrets '
+                '>/dev/null 2>&1 || true; exec "$@"'
+            )
+            return [dbus_bin, "--", "sh", "-c", unlock_and_exec, "_", *app_cmd]
+
+    if IS_LINUX:
+        return [binary_path, "--no-sandbox", "--password-store=basic", *app_cmd[2:]]
+    return [binary_path, f"--user-data-dir={profile.user_data_dir(root)}", "--new-window"]
+
+
+def build_hub_command(agy_path: str, profile: Profile) -> List[str]:
+    """Build the command to launch a lightweight agy Web Hub instance."""
+    if not agy_path:
+        raise ValueError("agy CLI binary path is not configured.")
+    return [
+        agy_path,
+        "--hub",
+        "--no-server",
+        "--hub-port",
+        str(profile.hub_port),
+    ]
+
+
+class ProcessManager:
+    """Tracks running Antigravity processes per profile ID."""
+
+    def __init__(self, root: Path = DEFAULT_PROFILES_ROOT) -> None:
+        self.root = root
+        self._procs: Dict[int, subprocess.Popen] = {}
+        self._profiles: Dict[int, Profile] = {}
+        self._share_flags: Dict[int, bool] = {}
+
+    def is_running(self, profile_id: int) -> bool:
+        proc = self._procs.get(profile_id)
+        if proc is None:
+            return False
+        if proc.poll() is not None:
+            del self._procs[profile_id]
+            prof = self._profiles.pop(profile_id, None)
+            if prof is not None and self._share_flags.pop(profile_id, False):
+                sync_profile_summary_db(prof, self.root, push=True, pull=False)
+            return False
+        return True
+
+    def running_ids(self) -> set[int]:
+        return {pid for pid in list(self._procs.keys()) if self.is_running(pid)}
+
+    def get_pid(self, profile_id: int) -> Optional[int]:
+        if not self.is_running(profile_id):
+            return None
+        return self._procs[profile_id].pid
+
+    def launch_desktop(self, cfg: LauncherConfig, profile: Profile) -> int:
+        if self.is_running(profile.id):
+            return self._procs[profile.id].pid
+
+        _create_profile_dirs(profile, self.root)
+        if cfg.share_history:
+            ensure_shared_history(profile, self.root)
+            sync_profile_summary_db(profile, self.root, push=True, pull=True)
+        ensure_browser_shims(self.root, preferred_browser=cfg.preferred_browser)
+        _cleanup_stale_locks(profile.user_data_dir(self.root))
+        cmd = build_desktop_command(cfg.binary_path, profile, self.root)
+        env = build_isolated_env(profile, root=self.root)
+        popen_kwargs: Dict[str, object] = {
+            "env": env,
+            "cwd": str(Path(cfg.binary_path).parent),
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if IS_WINDOWS:
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]
+        self._procs[profile.id] = proc
+        self._profiles[profile.id] = profile
+        self._share_flags[profile.id] = cfg.share_history
+        return proc.pid
+
+    def launch_hub(self, cfg: LauncherConfig, profile: Profile) -> int:
+        if self.is_running(profile.id):
+            return self._procs[profile.id].pid
+
+        _create_profile_dirs(profile, self.root)
+        if cfg.share_history:
+            ensure_shared_history(profile, self.root)
+            sync_profile_summary_db(profile, self.root, push=True, pull=True)
+        ensure_browser_shims(self.root, preferred_browser=cfg.preferred_browser)
+        cmd = build_hub_command(cfg.agy_path, profile)
+        env = build_isolated_env(profile, root=self.root)
+        popen_kwargs: Dict[str, object] = {
+            "env": env,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if IS_WINDOWS:
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]
+        self._procs[profile.id] = proc
+        self._profiles[profile.id] = profile
+        self._share_flags[profile.id] = cfg.share_history
+        return proc.pid
+
+    def stop(self, profile_id: int) -> bool:
+        proc = self._procs.get(profile_id)
+        prof = self._profiles.pop(profile_id, None)
+        should_sync = self._share_flags.pop(profile_id, False)
+        if proc is None or proc.poll() is not None:
+            self._procs.pop(profile_id, None)
+            if prof is not None and should_sync:
+                sync_profile_summary_db(prof, self.root, push=True, pull=False)
+            return False
+        try:
+            if IS_WINDOWS:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    subprocess.run(
+                        ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                    )
+            else:
+                # Signal direct child (antigravity) first so Electron flushes session cleanly
+                children_file = Path(f"/proc/{proc.pid}/task/{proc.pid}/children")
+                if children_file.is_file():
+                    for cpid_str in children_file.read_text(encoding="utf-8").split():
+                        try:
+                            cpid = int(cpid_str)
+                            comm_path = Path(f"/proc/{cpid}/comm")
+                            comm = comm_path.read_text(encoding="utf-8").strip() if comm_path.is_file() else ""
+                            if "dbus-daemon" not in comm:
+                                os.kill(cpid, signal.SIGTERM)
+                        except (OSError, ValueError):
+                            pass
+                proc.terminate()
+                proc.wait(timeout=5)
+                # Clean up any leftover dbus-daemon / gnome-keyring-daemon in this process group
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                except OSError:
+                    pass
+        except subprocess.TimeoutExpired:
+            if not IS_WINDOWS:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except OSError:
+                    proc.kill()
+        except OSError:
+            pass
+        self._procs.pop(profile_id, None)
+        if prof is not None and should_sync:
+            sync_profile_summary_db(prof, self.root, push=True, pull=False)
+        return True
+
+    def stop_all(self) -> int:
+        stopped = 0
+        for pid in list(self._procs.keys()):
+            if self.stop(pid):
+                stopped += 1
+        return stopped
+
+    def reset_profile_data(self, profile: Profile) -> None:
+        """Clear saved login/session data for a profile (must be stopped first)."""
+        if self.is_running(profile.id):
+            raise RuntimeError("Stop the profile before resetting its data.")
+        pdir = profile.profile_dir(self.root)
+        if pdir.exists():
+            shutil.rmtree(pdir)
+        _create_profile_dirs(profile, self.root)

@@ -1,0 +1,193 @@
+"""Unit tests for core profile isolation and config logic."""
+
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from core import (
+    LauncherConfig,
+    ProcessManager,
+    Profile,
+    build_desktop_command,
+    build_hub_command,
+    build_isolated_env,
+    ensure_browser_shims,
+    ensure_profile_count,
+    ensure_shared_history,
+    load_config,
+    merge_summary_db,
+    save_config,
+    shared_dir,
+    sync_all_profiles_history,
+)
+
+
+class TestCore(unittest.TestCase):
+    def test_ensure_profile_count_creates_isolated_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = LauncherConfig(binary_path="/usr/bin/antigravity", agy_path="/usr/bin/agy")
+            cfg = ensure_profile_count(cfg, 8, root=root)
+
+            self.assertEqual(len(cfg.profiles), 8)
+            for idx, p in enumerate(cfg.profiles, start=1):
+                self.assertEqual(p.id, idx)
+                self.assertEqual(p.hub_port, 4400 + idx)
+                self.assertTrue((p.home_dir(root) / ".config").is_dir())
+                self.assertTrue((p.home_dir(root) / ".local" / "share").is_dir())
+                self.assertTrue((p.home_dir(root) / ".cache").is_dir())
+                self.assertTrue(p.user_data_dir(root).is_dir())
+
+            reloaded = load_config(root)
+            self.assertEqual(len(reloaded.profiles), 8)
+            self.assertEqual(reloaded.binary_path, "/usr/bin/antigravity")
+
+    def test_build_isolated_env_overrides_home_and_xdg(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = Profile(id=3, name="Profile 3", email_label="p3@example.com", hub_port=4403)
+            env = build_isolated_env(
+                profile,
+                base_env={
+                    "HOME": "/home/real",
+                    "PATH": "/usr/bin",
+                    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+                    "GNOME_KEYRING_CONTROL": "/tmp/kr",
+                },
+                root=root,
+            )
+            expected_home = str(root / "profile_3" / "home")
+            expected_bin = str(root / "bin")
+            self.assertEqual(env["HOME"], expected_home)
+            self.assertEqual(env["XDG_CONFIG_HOME"], f"{expected_home}/.config")
+            self.assertEqual(env["XDG_DATA_HOME"], f"{expected_home}/.local/share")
+            self.assertEqual(env["XDG_CACHE_HOME"], f"{expected_home}/.cache")
+            self.assertEqual(env["AGY_ORIG_HOME"], "/home/real")
+            self.assertEqual(env["AGY_ORIG_DBUS_SESSION_BUS_ADDRESS"], "unix:path=/run/user/1000/bus")
+            self.assertEqual(env["AGY_ORIG_PATH"], "/usr/bin")
+            self.assertEqual(env["PATH"], f"{expected_bin}:/usr/bin")
+            self.assertEqual(env["BROWSER"], f"{expected_bin}/xdg-open")
+            self.assertEqual(env["NO_AT_BRIDGE"], "1")
+            self.assertEqual(env["GTK_A11Y"], "none")
+            self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", env)
+            self.assertNotIn("GNOME_KEYRING_CONTROL", env)
+
+    def test_ensure_browser_shims_creates_executables(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = ensure_browser_shims(root, preferred_browser="firefox")
+            xdg_shim = bin_dir / "xdg-open"
+            gio_shim = bin_dir / "gio"
+            self.assertTrue(xdg_shim.is_file())
+            self.assertTrue(gio_shim.is_file())
+            self.assertTrue(xdg_shim.stat().st_mode & 0o111)
+            self.assertTrue(gio_shim.stat().st_mode & 0o111)
+            self.assertIn("AGY_ORIG_DBUS_SESSION_BUS_ADDRESS", xdg_shim.read_text(encoding="utf-8"))
+            self.assertIn("firefox", xdg_shim.read_text(encoding="utf-8"))
+            self.assertIn('if [ "${1:-}" = "open" ]', gio_shim.read_text(encoding="utf-8"))
+            self.assertIn("firefox", gio_shim.read_text(encoding="utf-8"))
+
+            # Default mode (no preferred_browser) delegates to the user's system browser
+            bin_dir_default = ensure_browser_shims(root / "default")
+            xdg_default = (bin_dir_default / "xdg-open").read_text(encoding="utf-8")
+            self.assertNotIn("firefox", xdg_default)
+            self.assertIn("xdg-open", xdg_default)
+
+    def test_commands_and_config_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = Profile(id=2, name="Profile 2", email_label="a@b.com", hub_port=4402)
+            cmd_basic = build_desktop_command("/opt/antigravity", profile, root=root, use_dbus_session=False)
+            self.assertEqual(cmd_basic[0], "/opt/antigravity")
+            self.assertIn("--no-sandbox", cmd_basic)
+            self.assertIn("--password-store=basic", cmd_basic)
+            self.assertIn("--disable-gpu-sandbox", cmd_basic)
+            self.assertIn(f"--user-data-dir={root / 'profile_2' / 'user-data'}", cmd_basic)
+            self.assertEqual(cmd_basic[-1], "--new-window")
+
+            cmd_dbus = build_desktop_command("/opt/antigravity", profile, root=root, use_dbus_session=True)
+            self.assertIn("dbus-run-session", cmd_dbus[0])
+            self.assertIn("/opt/antigravity", cmd_dbus)
+            self.assertIn("--no-sandbox", cmd_dbus)
+            self.assertIn("--disable-gpu-sandbox", cmd_dbus)
+            self.assertIn(f"--user-data-dir={root / 'profile_2' / 'user-data'}", cmd_dbus)
+            self.assertEqual(cmd_dbus[-1], "--new-window")
+            hub_cmd = build_hub_command("/usr/local/bin/agy", profile)
+            self.assertEqual(hub_cmd, ["/usr/local/bin/agy", "--hub", "--no-server", "--hub-port", "4402"])
+
+            cfg = LauncherConfig(binary_path="/opt/antigravity", agy_path="/usr/local/bin/agy", profiles=[profile])
+            save_config(cfg, root)
+            loaded = load_config(root)
+            self.assertEqual(loaded.profiles[0].email_label, "a@b.com")
+
+    def test_shared_history_symlinks_and_reset_preserves_shared(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p1 = Profile(id=1, name="Profile 1")
+            p2 = Profile(id=2, name="Profile 2")
+
+            # Seed an existing conversation and project in profile 1
+            cdir = p1.home_dir(root) / ".gemini" / "antigravity" / "conversations"
+            cdir.mkdir(parents=True)
+            (cdir / "chat-1.pb").write_text("hello", encoding="utf-8")
+
+            proj_dir = p1.home_dir(root) / ".gemini" / "config" / "projects"
+            proj_dir.mkdir(parents=True)
+            (proj_dir / "proj-1.json").write_text('{"id":"proj-1"}', encoding="utf-8")
+
+            ensure_shared_history(p1, root)
+            ensure_shared_history(p2, root)
+
+            p1_conv = p1.home_dir(root) / ".gemini" / "antigravity" / "conversations"
+            p2_conv = p2.home_dir(root) / ".gemini" / "antigravity" / "conversations"
+            p2_proj = p2.home_dir(root) / ".gemini" / "config" / "projects"
+            self.assertTrue(p1_conv.is_symlink())
+            self.assertTrue(p2_conv.is_symlink())
+            self.assertEqual((p2_conv / "chat-1.pb").read_text(encoding="utf-8"), "hello")
+            self.assertEqual((p2_proj / "proj-1.json").read_text(encoding="utf-8"), '{"id":"proj-1"}')
+
+            # Resetting profile 1 must NOT delete shared history
+            pm = ProcessManager(root)
+            pm.reset_profile_data(p1)
+            self.assertTrue((shared_dir(root) / "antigravity" / "conversations" / "chat-1.pb").is_file())
+            self.assertEqual((p2_conv / "chat-1.pb").read_text(encoding="utf-8"), "hello")
+
+    def test_merge_and_sync_summary_db(self) -> None:
+        def init_db(path: Path, rows: list[tuple[str, str, str]]) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            con = sqlite3.connect(str(path))
+            con.execute(
+                "CREATE TABLE conversation_summaries ("
+                "conversation_id TEXT PRIMARY KEY, "
+                "title TEXT NOT NULL, "
+                "last_modified_time TEXT NOT NULL)"
+            )
+            con.executemany(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?)",
+                rows,
+            )
+            con.commit()
+            con.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = ensure_profile_count(LauncherConfig(share_history=True), 2, root)
+            db1 = cfg.profiles[0].home_dir(root) / ".gemini" / "antigravity" / "conversation_summaries.db"
+            db2 = cfg.profiles[1].home_dir(root) / ".gemini" / "antigravity" / "conversation_summaries.db"
+
+            init_db(db1, [("c1", "Old Title", "2026-12-25 01:00:00"), ("c2", "From P1", "2026-12-25 02:00:00")])
+            init_db(db2, [("c1", "New Title", "2026-12-25 03:00:00"), ("c3", "From P2", "2026-12-25 02:30:00")])
+
+            synced = sync_all_profiles_history(cfg, root)
+            self.assertEqual(synced, 2)
+
+            for db_path in (db1, db2):
+                con = sqlite3.connect(str(db_path))
+                got = dict(con.execute("SELECT conversation_id, title FROM conversation_summaries").fetchall())
+                con.close()
+                self.assertEqual(got, {"c1": "New Title", "c2": "From P1", "c3": "From P2"})
+
+
+if __name__ == "__main__":
+    unittest.main()
