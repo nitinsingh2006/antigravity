@@ -435,25 +435,87 @@ def merge_summary_db(
             dst_con.close()
 
 
+def _count_summary_quality(db_path: Path) -> tuple[int, int]:
+    """Return (non_empty_title_count, total_row_count) for a summary DB."""
+    if not db_path.is_file():
+        return (0, 0)
+    con = None
+    try:
+        con = sqlite3.connect(str(db_path), timeout=5.0)
+        tables = {
+            r[0]
+            for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "conversation_summaries" not in tables:
+            return (0, 0)
+        total, titled = con.execute(
+            "SELECT COUNT(*), SUM(CASE WHEN title != '' THEN 1 ELSE 0 END) "
+            "FROM conversation_summaries"
+        ).fetchone()
+        return (int(titled or 0), int(total or 0))
+    except (sqlite3.Error, OSError):
+        return (0, 0)
+    finally:
+        if con is not None:
+            con.close()
+
+
+def _copy_file_atomic(src: Path, dst: Path) -> None:
+    """Atomically copy src to dst via a temporary sibling file."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_suffix(dst.suffix + ".tmp")
+    shutil.copy2(src, tmp)
+    tmp.replace(dst)
+
+
 def sync_profile_summary_db(
     profile: Profile,
     root: Path = DEFAULT_PROFILES_ROOT,
     push: bool = True,
     pull: bool = True,
 ) -> None:
-    """Safely sync conversation_summaries.db for both Desktop and Web Hub with shared store."""
-    shared_db = shared_dir(root) / "antigravity" / "conversation_summaries.db"
+    """Safely sync conversation_summaries.db and agyhub_summaries_proto.pb with shared store."""
+    shared_root = shared_dir(root) / "antigravity"
+    shared_db = shared_root / "conversation_summaries.db"
+    shared_pb = shared_root / "agyhub_summaries_proto.pb"
     targets = (
-        ("antigravity", profile.home_dir(root) / ".gemini" / "antigravity" / "conversation_summaries.db"),
-        ("antigravity-cli", profile.home_dir(root) / ".gemini" / "antigravity-cli" / "conversation_summaries.db"),
+        ("antigravity", profile.home_dir(root) / ".gemini" / "antigravity"),
+        ("antigravity-cli", profile.home_dir(root) / ".gemini" / "antigravity-cli"),
     )
     if push:
-        for _app_dir, profile_db in targets:
+        for _app_dir, base_dir in targets:
+            profile_db = base_dir / "conversation_summaries.db"
+            profile_pb = base_dir / "agyhub_summaries_proto.pb"
             if profile_db.is_file():
                 merge_summary_db(profile_db, shared_db)
+            if profile_pb.is_file():
+                try:
+                    p_quality = _count_summary_quality(profile_db)
+                    s_quality = _count_summary_quality(shared_db)
+                    should_push_pb = (
+                        not shared_pb.is_file()
+                        or (
+                            p_quality >= s_quality
+                            and (
+                                p_quality > s_quality
+                                or profile_pb.stat().st_mtime > shared_pb.stat().st_mtime
+                            )
+                        )
+                    )
+                    if should_push_pb:
+                        _copy_file_atomic(profile_pb, shared_pb)
+                except OSError:
+                    pass
     if pull and shared_db.is_file():
-        for app_dir, profile_db in targets:
+        for app_dir, base_dir in targets:
+            profile_db = base_dir / "conversation_summaries.db"
+            profile_pb = base_dir / "agyhub_summaries_proto.pb"
             merge_summary_db(shared_db, profile_db, target_app_data_dir=app_dir)
+            if shared_pb.is_file():
+                try:
+                    _copy_file_atomic(shared_pb, profile_pb)
+                except OSError:
+                    pass
 
 
 def sync_all_profiles_history(
