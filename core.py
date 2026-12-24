@@ -474,16 +474,25 @@ def sync_profile_summary_db(
     push: bool = True,
     pull: bool = True,
 ) -> None:
-    """Safely sync conversation_summaries.db and agyhub_summaries_proto.pb with shared store."""
+    """Safely sync conversation_summaries.db and per-surface proto caches with shared store."""
     shared_root = shared_dir(root) / "antigravity"
     shared_db = shared_root / "conversation_summaries.db"
-    shared_pb = shared_root / "agyhub_summaries_proto.pb"
+    # Keep Desktop (antigravity) and Web Hub (antigravity-cli) proto caches separate
+    # because different runtime versions use incompatible raw proto layouts.
     targets = (
-        ("antigravity", profile.home_dir(root) / ".gemini" / "antigravity"),
-        ("antigravity-cli", profile.home_dir(root) / ".gemini" / "antigravity-cli"),
+        (
+            "antigravity",
+            profile.home_dir(root) / ".gemini" / "antigravity",
+            shared_dir(root) / "antigravity" / "agyhub_summaries_proto.pb",
+        ),
+        (
+            "antigravity-cli",
+            profile.home_dir(root) / ".gemini" / "antigravity-cli",
+            shared_dir(root) / "antigravity-cli" / "agyhub_summaries_proto.pb",
+        ),
     )
     if push:
-        for _app_dir, base_dir in targets:
+        for _app_dir, base_dir, shared_pb in targets:
             profile_db = base_dir / "conversation_summaries.db"
             profile_pb = base_dir / "agyhub_summaries_proto.pb"
             if profile_db.is_file():
@@ -507,7 +516,7 @@ def sync_profile_summary_db(
                 except OSError:
                     pass
     if pull and shared_db.is_file():
-        for app_dir, base_dir in targets:
+        for app_dir, base_dir, shared_pb in targets:
             profile_db = base_dir / "conversation_summaries.db"
             profile_pb = base_dir / "agyhub_summaries_proto.pb"
             merge_summary_db(shared_db, profile_db, target_app_data_dir=app_dir)

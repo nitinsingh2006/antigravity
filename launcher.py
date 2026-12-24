@@ -154,13 +154,13 @@ class MultiLauncherApp:
 
         tk.Button(
             row3,
-            text="Sync Now",
+            text="↻ Refresh History",
             command=self._sync_history_now,
-            bg=BORDER,
+            bg=ACCENT,
             fg=FG,
             relief=tk.FLAT,
-            padx=10,
-            pady=2,
+            padx=12,
+            pady=3,
             font=("Sans", 8, "bold"),
             cursor="hand2",
         ).pack(side=tk.RIGHT)
