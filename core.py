@@ -499,15 +499,19 @@ def sync_profile_summary_db(
                 merge_summary_db(profile_db, shared_db)
             if profile_pb.is_file():
                 try:
-                    p_quality = _count_summary_quality(profile_db)
-                    s_quality = _count_summary_quality(shared_db)
+                    p_titled, p_total = _count_summary_quality(profile_db)
+                    s_titled, s_total = _count_summary_quality(shared_db)
+                    has_blank_titles = p_total > 0 and p_titled < p_total
                     should_push_pb = (
-                        not shared_pb.is_file()
-                        or (
-                            p_quality >= s_quality
-                            and (
-                                p_quality > s_quality
-                                or profile_pb.stat().st_mtime > shared_pb.stat().st_mtime
+                        not has_blank_titles
+                        and (
+                            not shared_pb.is_file()
+                            or (
+                                (p_titled, p_total) >= (s_titled, s_total)
+                                and (
+                                    (p_titled, p_total) > (s_titled, s_total)
+                                    or profile_pb.stat().st_mtime > shared_pb.stat().st_mtime
+                                )
                             )
                         )
                     )
