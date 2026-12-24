@@ -15,6 +15,7 @@ from core import (
     ensure_browser_shims,
     ensure_profile_count,
     ensure_shared_history,
+    link_user_folders,
     load_config,
     merge_summary_db,
     parse_hub_url,
@@ -192,6 +193,29 @@ class TestCore(unittest.TestCase):
                 got = dict(con.execute("SELECT conversation_id, title FROM conversation_summaries").fetchall())
                 con.close()
                 self.assertEqual(got, {"c1": "New Title", "c2": "From P1", "c3": "From P2"})
+
+    def test_link_user_folders_and_reset_preserves_real_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "profiles"
+            fake_real_home = Path(tmp) / "real_home"
+            (fake_real_home / "Projects").mkdir(parents=True)
+            (fake_real_home / "Documents").mkdir(parents=True)
+            secret_file = fake_real_home / "Projects" / "my_app.py"
+            secret_file.write_text("print('safe')\n", encoding="utf-8")
+
+            profile = Profile(id=1, name="Profile 1")
+            link_user_folders(profile, root=root, real_home=fake_real_home)
+
+            prof_home = profile.home_dir(root)
+            self.assertTrue((prof_home / "Projects").is_symlink())
+            self.assertTrue((prof_home / "Documents").is_symlink())
+            self.assertTrue((prof_home / "RealHome").is_symlink())
+            self.assertEqual((prof_home / "Projects" / "my_app.py").read_text(encoding="utf-8"), "print('safe')\n")
+
+            # Resetting the profile must NEVER touch real user folders
+            ProcessManager(root).reset_profile_data(profile)
+            self.assertTrue(secret_file.is_file())
+            self.assertEqual(secret_file.read_text(encoding="utf-8"), "print('safe')\n")
 
 
 if __name__ == "__main__":

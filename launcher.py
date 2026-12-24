@@ -492,7 +492,19 @@ def main() -> None:
         except tk.TclError:
             pass
     app = MultiLauncherApp(root_win)
-    root_win.protocol("WM_DELETE_WINDOW", lambda: (app.pm.stop_all(), root_win.destroy()))
+    def on_close() -> None:
+        running = app.pm.running_ids()
+        if running:
+            ok = messagebox.askyesno(
+                "Profiles Running",
+                f"{len(running)} profile(s) are still running. Stop all and exit?",
+            )
+            if not ok:
+                return
+            app.pm.stop_all()
+        root_win.destroy()
+
+    root_win.protocol("WM_DELETE_WINDOW", on_close)
     root_win.mainloop()
 
 

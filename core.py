@@ -129,9 +129,10 @@ def load_config(root: Path = DEFAULT_PROFILES_ROOT) -> LauncherConfig:
 
 
 def save_config(cfg: LauncherConfig, root: Path = DEFAULT_PROFILES_ROOT) -> None:
-    """Persist launcher config to disk."""
+    """Persist launcher config to disk atomically."""
     root.mkdir(parents=True, exist_ok=True)
     config_path = root / "config.json"
+    tmp_path = root / "config.json.tmp"
     payload = {
         "binary_path": cfg.binary_path,
         "agy_path": cfg.agy_path,
@@ -139,7 +140,8 @@ def save_config(cfg: LauncherConfig, root: Path = DEFAULT_PROFILES_ROOT) -> None
         "preferred_browser": cfg.preferred_browser,
         "profiles": [asdict(p) for p in cfg.profiles],
     }
-    config_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp_path.replace(config_path)
 
 
 def ensure_profile_count(
@@ -174,6 +176,21 @@ def ensure_profile_count(
     return cfg
 
 
+USER_DATA_FOLDERS = (
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Pictures",
+    "Videos",
+    "Music",
+    "Projects",
+    "Workspace",
+    "Work",
+    "Code",
+    "Developer",
+)
+
+
 def _create_profile_dirs(profile: Profile, root: Path) -> None:
     home = profile.home_dir(root)
     (home / ".config" / "antigravity").mkdir(parents=True, exist_ok=True)
@@ -182,6 +199,42 @@ def _create_profile_dirs(profile: Profile, root: Path) -> None:
     (home / ".gemini" / "antigravity").mkdir(parents=True, exist_ok=True)
     (home / ".gemini" / "config").mkdir(parents=True, exist_ok=True)
     profile.user_data_dir(root).mkdir(parents=True, exist_ok=True)
+
+
+def link_user_folders(
+    profile: Profile,
+    root: Path = DEFAULT_PROFILES_ROOT,
+    real_home: Optional[Path] = None,
+) -> None:
+    """Expose real user folders (Desktop, Documents, Downloads, etc.) inside isolated HOME."""
+    src_home = real_home if real_home is not None else Path.home()
+    prof_home = profile.home_dir(root)
+    prof_home.mkdir(parents=True, exist_ok=True)
+
+    # Avoid self-referential linking in unusual setups
+    try:
+        if src_home.resolve() == prof_home.resolve():
+            return
+    except OSError:
+        return
+
+    for folder_name in USER_DATA_FOLDERS:
+        target = src_home / folder_name
+        link_path = prof_home / folder_name
+        if not target.is_dir() or link_path.exists() or link_path.is_symlink():
+            continue
+        try:
+            link_path.symlink_to(target)
+        except OSError:
+            pass
+
+    # Also provide a direct shortcut to the real home directory
+    computer_link = prof_home / "RealHome"
+    if not computer_link.exists() and not computer_link.is_symlink():
+        try:
+            computer_link.symlink_to(src_home)
+        except OSError:
+            pass
 
 
 def shared_dir(root: Path = DEFAULT_PROFILES_ROOT) -> Path:
@@ -632,6 +685,7 @@ class ProcessManager:
             return self._procs[profile.id].pid
 
         _create_profile_dirs(profile, self.root)
+        link_user_folders(profile, self.root)
         if cfg.share_history:
             ensure_shared_history(profile, self.root)
             sync_profile_summary_db(profile, self.root, push=True, pull=True)
@@ -661,6 +715,7 @@ class ProcessManager:
             return self._procs[profile.id].pid
 
         _create_profile_dirs(profile, self.root)
+        link_user_folders(profile, self.root)
         if cfg.share_history:
             ensure_shared_history(profile, self.root)
             sync_profile_summary_db(profile, self.root, push=True, pull=True)
@@ -671,6 +726,7 @@ class ProcessManager:
         log_file = open(log_path, "w", encoding="utf-8")
         popen_kwargs: Dict[str, object] = {
             "env": env,
+            "cwd": str(Path.home()),
             "stdout": log_file,
             "stderr": subprocess.STDOUT,
         }
