@@ -9,7 +9,11 @@ import re
 import shutil
 import signal
 import sqlite3
+import ssl
 import subprocess
+import threading
+import time
+import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -782,6 +786,86 @@ def build_hub_command(
     return app_cmd
 
 
+def list_shared_conversation_ids(root: Path = DEFAULT_PROFILES_ROOT) -> List[str]:
+    """Return sorted UUID stems for all shared conversation DBs."""
+    conv_dir = shared_dir(root) / "antigravity" / "conversations"
+    if not conv_dir.is_dir():
+        return []
+    return sorted(p.stem for p in conv_dir.glob("*.db") if p.is_file())
+
+
+def _find_desktop_ls_endpoint(profile: Profile, root: Path = DEFAULT_PROFILES_ROOT) -> Optional[tuple[int, str]]:
+    """Read (https_port, csrf_token) for a profile's running Desktop language_server."""
+    log_path = profile.user_data_dir(root) / "logs" / "language_server.log"
+    if not log_path.is_file():
+        return None
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    pid_matches = re.findall(r"Starting language server process with pid (\d+)", text)
+    port_matches = re.findall(r"listening on random port at (\d+) for HTTPS", text)
+    if not pid_matches or not port_matches:
+        return None
+    ls_pid = pid_matches[-1]
+    port = int(port_matches[-1])
+
+    csrf_token = ""
+    cmdline_path = Path(f"/proc/{ls_pid}/cmdline")
+    if cmdline_path.is_file():
+        try:
+            args = cmdline_path.read_text(encoding="utf-8", errors="ignore").split("\0")
+            for idx, arg in enumerate(args):
+                if arg == "--csrf_token" and idx + 1 < len(args):
+                    csrf_token = args[idx + 1]
+                    break
+        except OSError:
+            return None
+    if not csrf_token:
+        return None
+    return (port, csrf_token)
+
+
+def warm_desktop_trajectories(
+    profile: Profile,
+    root: Path = DEFAULT_PROFILES_ROOT,
+    wait_seconds: float = 15.0,
+) -> int:
+    """Ask a running Desktop App language_server to load all shared conversations into memory."""
+    cids = list_shared_conversation_ids(root)
+    if not cids:
+        return 0
+
+    deadline = time.time() + max(wait_seconds, 0.0)
+    endpoint: Optional[tuple[int, str]] = None
+    while True:
+        endpoint = _find_desktop_ls_endpoint(profile, root)
+        if endpoint is not None:
+            break
+        if time.time() >= deadline:
+            return 0
+        time.sleep(0.5)
+
+    port, csrf_token = endpoint
+    ctx = ssl._create_unverified_context()
+    url = f"https://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory"
+    loaded = 0
+    for cid in cids:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps({"cascadeId": cid}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-codeium-csrf-token": csrf_token},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, context=ctx, timeout=4) as resp:
+                resp.read()
+                loaded += 1
+        except Exception:
+            continue
+    return loaded
+
+
 def parse_hub_url(text: str) -> Optional[str]:
     """Extract the tokenized localhost URL printed by `agy --hub`."""
     match = re.search(r"(https?://(?:localhost|127\.0\.0\.1):\d+/#t=[A-Za-z0-9_-]+)", text)
@@ -864,6 +948,14 @@ class ProcessManager:
         self._profiles[profile.id] = profile
         self._share_flags[profile.id] = cfg.share_history
         self._modes[profile.id] = "desktop"
+        if cfg.share_history and IS_LINUX:
+            def _warm_later() -> None:
+                # Wait briefly so the new language_server writes its fresh port/pid to log
+                time.sleep(2.5)
+                if self.is_running(profile.id):
+                    warm_desktop_trajectories(profile, self.root, wait_seconds=12.0)
+
+            threading.Thread(target=_warm_later, daemon=True).start()
         return proc.pid
 
     def launch_hub(self, cfg: LauncherConfig, profile: Profile) -> int:

@@ -16,6 +16,7 @@ from core import (
     ensure_profile_count,
     ensure_shared_history,
     link_user_folders,
+    list_shared_conversation_ids,
     load_config,
     merge_summary_db,
     parse_hub_url,
@@ -322,6 +323,17 @@ class TestCore(unittest.TestCase):
             got2 = con.execute("SELECT title FROM conversation_summaries WHERE conversation_id='c1'").fetchone()[0]
             con.close()
             self.assertEqual(got2, "Real Title")
+
+    def test_list_shared_conversation_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(list_shared_conversation_ids(root), [])
+            conv_dir = shared_dir(root) / "antigravity" / "conversations"
+            conv_dir.mkdir(parents=True)
+            (conv_dir / "bbb.db").write_bytes(b"")
+            (conv_dir / "aaa.db").write_bytes(b"")
+            (conv_dir / "ignore.txt").write_bytes(b"")
+            self.assertEqual(list_shared_conversation_ids(root), ["aaa", "bbb"])
 
 
 if __name__ == "__main__":

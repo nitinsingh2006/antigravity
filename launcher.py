@@ -17,6 +17,7 @@ from core import (
     load_config,
     save_config,
     sync_all_profiles_history,
+    warm_desktop_trajectories,
 )
 
 
@@ -207,10 +208,19 @@ class MultiLauncherApp:
         if not self.cfg.share_history:
             messagebox.showinfo("Shared History Off", "Enable 'Share Chat History & Projects' first.")
             return
+        active = self.pm.running_ids()
         count = sync_all_profiles_history(
-            self.cfg, DEFAULT_PROFILES_ROOT, running_ids=self.pm.running_ids()
+            self.cfg, DEFAULT_PROFILES_ROOT, running_ids=active
         )
-        messagebox.showinfo("Sync Complete", f"Synced chat history & projects for {count} stopped profile(s).")
+        warmed = 0
+        for profile in self.cfg.profiles:
+            if profile.id in active and self.pm.get_mode(profile.id) == "desktop":
+                if warm_desktop_trajectories(profile, DEFAULT_PROFILES_ROOT, wait_seconds=0.5) > 0:
+                    warmed += 1
+        msg = f"Synced chat history & projects for {count} stopped profile(s)."
+        if warmed:
+            msg += f"\nLive-refreshed {warmed} running Desktop profile(s)."
+        messagebox.showinfo("History Refreshed", msg)
 
     def _apply_count(self) -> None:
         try:
