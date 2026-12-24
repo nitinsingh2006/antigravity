@@ -372,20 +372,47 @@ def merge_summary_db(
         placeholders = ", ".join("?" for _ in common_cols)
         cid_idx = common_cols.index("conversation_id")
         mod_idx = common_cols.index("last_modified_time")
+        title_idx = common_cols.index("title") if "title" in common_cols else -1
         app_idx = common_cols.index("app_data_dir") if "app_data_dir" in common_cols else -1
 
-        existing = {
-            r[0]: r[1]
-            for r in dst_con.execute(
-                "SELECT conversation_id, last_modified_time FROM conversation_summaries"
-            ).fetchall()
-        }
+        if title_idx >= 0:
+            existing = {
+                r[0]: (r[1], r[2])
+                for r in dst_con.execute(
+                    "SELECT conversation_id, last_modified_time, title FROM conversation_summaries"
+                ).fetchall()
+            }
+        else:
+            existing = {
+                r[0]: (r[1], "")
+                for r in dst_con.execute(
+                    "SELECT conversation_id, last_modified_time FROM conversation_summaries"
+                ).fetchall()
+            }
 
         to_upsert = []
         for row in src_con.execute(f"SELECT {col_list} FROM conversation_summaries").fetchall():
             cid = row[cid_idx]
             mod_time = row[mod_idx]
-            if cid not in existing or str(mod_time) > str(existing[cid]):
+            src_title = row[title_idx] if title_idx >= 0 else ""
+
+            should_replace = False
+            if cid not in existing:
+                should_replace = True
+            else:
+                dst_mod_time, dst_title = existing[cid]
+                if str(mod_time) > str(dst_mod_time):
+                    # Keep non-empty title if incoming row has a blank title for the same chat
+                    if dst_title and not src_title and title_idx >= 0:
+                        row_list = list(row)
+                        row_list[title_idx] = dst_title
+                        row = tuple(row_list)
+                    should_replace = True
+                elif not dst_title and src_title:
+                    # Repair missing title even when last_modified_time matches
+                    should_replace = True
+
+            if should_replace:
                 if target_app_data_dir and app_idx >= 0:
                     row_list = list(row)
                     row_list[app_idx] = target_app_data_dir

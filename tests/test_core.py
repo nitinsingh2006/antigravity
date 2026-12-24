@@ -284,6 +284,45 @@ class TestCore(unittest.TestCase):
                     "h1": ("Web Hub Chat", expected_dir),
                 })
 
+    def test_merge_summary_db_repairs_blank_titles(self) -> None:
+        def init_db(path: Path, rows: list[tuple[str, str, str]]) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            con = sqlite3.connect(str(path))
+            con.execute(
+                "CREATE TABLE conversation_summaries ("
+                "conversation_id TEXT PRIMARY KEY, "
+                "title TEXT NOT NULL, "
+                "last_modified_time TEXT NOT NULL)"
+            )
+            con.executemany(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?)",
+                rows,
+            )
+            con.commit()
+            con.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "shared.db"
+            dst = root / "desktop.db"
+            init_db(src, [("c1", "Real Title", "2026-12-25 01:00:00")])
+            init_db(dst, [("c1", "", "2026-12-25 01:00:00")])
+
+            merge_summary_db(src, dst)
+            con = sqlite3.connect(str(dst))
+            got = con.execute("SELECT title FROM conversation_summaries WHERE conversation_id='c1'").fetchone()[0]
+            con.close()
+            self.assertEqual(got, "Real Title")
+
+            # Incoming blank title with newer timestamp must not erase existing title
+            newer_blank = root / "blank.db"
+            init_db(newer_blank, [("c1", "", "2026-12-25 05:00:00")])
+            merge_summary_db(newer_blank, dst)
+            con = sqlite3.connect(str(dst))
+            got2 = con.execute("SELECT title FROM conversation_summaries WHERE conversation_id='c1'").fetchone()[0]
+            con.close()
+            self.assertEqual(got2, "Real Title")
+
 
 if __name__ == "__main__":
     unittest.main()
