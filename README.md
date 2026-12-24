@@ -11,11 +11,9 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License" /></a>
   </p>
 
-  <!-- After capturing clean images (no personal emails), place them in assets/ and uncomment:
   <img src="assets/screenshot.png" alt="Antigravity Multi Launcher" width="760" />
   <br />
   <img src="assets/demo.gif" alt="Antigravity Multi Demo" width="760" />
-  -->
 </div>
 
 ---
@@ -71,6 +69,15 @@
   - Arch: `sudo pacman -S tk`
   - macOS: `brew install python-tk` (if not included with Python)
   - Windows: Official Python installer with *tcl/tk and IDLE* checked
+
+## Troubleshooting
+
+- **Logins not staying separate on Linux:** Install `dbus-user-session` and `gnome-keyring` (so `dbus-run-session` is available). Without it, profiles fall back to `--password-store=basic`.
+- **Browser doesn't open on login (Linux):** Launcher creates `xdg-open` and `gio` shims in `~/.antigravity-profiles/bin/` to restore host env. To force a specific browser (e.g., Firefox), set `"preferred_browser": "firefox"` in `~/.antigravity-profiles/config.json`.
+- **Web Hub says `agy` not found:** Install the `agy` CLI to use **Web Hub**, or click **Launch App** for Desktop mode.
+- **Can't open Web Hub while Desktop App is running:** Both modes share the same profile state — **Stop** the Desktop App for that profile first, then click **Web Hub**.
+- **Shared chats not showing in an open Desktop window:** Click **↻ Refresh History** in the launcher to sync stopped profiles and live-load shared conversations into running Desktop profiles (Linux). Note that Desktop and Web Hub keep separate `agyhub_summaries_proto.pb` caches if their runtime versions differ.
+- **Antigravity executable not auto-detected:** Click **Launch App** once and select the executable in the file picker dialog; the path is saved automatically.
 
 ## Notes & Tips
 
