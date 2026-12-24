@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import sqlite3
@@ -567,10 +568,17 @@ def build_hub_command(agy_path: str, profile: Profile) -> List[str]:
     return [
         agy_path,
         "--hub",
-        "--no-server",
         "--hub-port",
         str(profile.hub_port),
     ]
+
+
+def parse_hub_url(text: str) -> Optional[str]:
+    """Extract the tokenized localhost URL printed by `agy --hub`."""
+    match = re.search(r"(https?://(?:localhost|127\.0\.0\.1):\d+/#t=[A-Za-z0-9_-]+)", text)
+    if match:
+        return match.group(1)
+    return None
 
 
 class ProcessManager:
@@ -581,6 +589,22 @@ class ProcessManager:
         self._procs: Dict[int, subprocess.Popen] = {}
         self._profiles: Dict[int, Profile] = {}
         self._share_flags: Dict[int, bool] = {}
+        self._modes: Dict[int, str] = {}
+
+    def get_mode(self, profile_id: int) -> Optional[str]:
+        if not self.is_running(profile_id):
+            return None
+        return self._modes.get(profile_id)
+
+    def get_hub_url(self, profile: Profile) -> Optional[str]:
+        """Return the tokenized Web Hub URL from the profile's hub.log if ready."""
+        log_path = profile.profile_dir(self.root) / "hub.log"
+        if not log_path.is_file():
+            return None
+        try:
+            return parse_hub_url(log_path.read_text(encoding="utf-8", errors="ignore"))
+        except OSError:
+            return None
 
     def is_running(self, profile_id: int) -> bool:
         proc = self._procs.get(profile_id)
@@ -588,6 +612,7 @@ class ProcessManager:
             return False
         if proc.poll() is not None:
             del self._procs[profile_id]
+            self._modes.pop(profile_id, None)
             prof = self._profiles.pop(profile_id, None)
             if prof is not None and self._share_flags.pop(profile_id, False):
                 sync_profile_summary_db(prof, self.root, push=True, pull=False)
@@ -628,6 +653,7 @@ class ProcessManager:
         self._procs[profile.id] = proc
         self._profiles[profile.id] = profile
         self._share_flags[profile.id] = cfg.share_history
+        self._modes[profile.id] = "desktop"
         return proc.pid
 
     def launch_hub(self, cfg: LauncherConfig, profile: Profile) -> int:
@@ -641,25 +667,32 @@ class ProcessManager:
         ensure_browser_shims(self.root, preferred_browser=cfg.preferred_browser)
         cmd = build_hub_command(cfg.agy_path, profile)
         env = build_isolated_env(profile, root=self.root)
+        log_path = profile.profile_dir(self.root) / "hub.log"
+        log_file = open(log_path, "w", encoding="utf-8")
         popen_kwargs: Dict[str, object] = {
             "env": env,
-            "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.DEVNULL,
+            "stdout": log_file,
+            "stderr": subprocess.STDOUT,
         }
         if IS_WINDOWS:
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         else:
             popen_kwargs["start_new_session"] = True
-        proc = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]
+        try:
+            proc = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]
+        finally:
+            log_file.close()
         self._procs[profile.id] = proc
         self._profiles[profile.id] = profile
         self._share_flags[profile.id] = cfg.share_history
+        self._modes[profile.id] = "hub"
         return proc.pid
 
     def stop(self, profile_id: int) -> bool:
         proc = self._procs.get(profile_id)
         prof = self._profiles.pop(profile_id, None)
         should_sync = self._share_flags.pop(profile_id, False)
+        self._modes.pop(profile_id, None)
         if proc is None or proc.poll() is not None:
             self._procs.pop(profile_id, None)
             if prof is not None and should_sync:

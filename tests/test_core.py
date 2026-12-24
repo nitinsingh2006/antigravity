@@ -17,6 +17,7 @@ from core import (
     ensure_shared_history,
     load_config,
     merge_summary_db,
+    parse_hub_url,
     save_config,
     shared_dir,
     sync_all_profiles_history,
@@ -114,7 +115,11 @@ class TestCore(unittest.TestCase):
             self.assertIn(f"--user-data-dir={root / 'profile_2' / 'user-data'}", cmd_dbus)
             self.assertEqual(cmd_dbus[-1], "--new-window")
             hub_cmd = build_hub_command("/usr/local/bin/agy", profile)
-            self.assertEqual(hub_cmd, ["/usr/local/bin/agy", "--hub", "--no-server", "--hub-port", "4402"])
+            self.assertEqual(hub_cmd, ["/usr/local/bin/agy", "--hub", "--hub-port", "4402"])
+            self.assertEqual(
+                parse_hub_url("  Open in your browser:  http://localhost:4402/#t=abc123XYZ\n"),
+                "http://localhost:4402/#t=abc123XYZ",
+            )
 
             cfg = LauncherConfig(binary_path="/opt/antigravity", agy_path="/usr/local/bin/agy", profiles=[profile])
             save_config(cfg, root)

@@ -388,14 +388,38 @@ class MultiLauncherApp:
 
     def _launch_hub(self, profile: Profile) -> None:
         if self.pm.is_running(profile.id):
-            webbrowser.open(f"http://127.0.0.1:{profile.hub_port}")
+            mode = self.pm.get_mode(profile.id)
+            if mode == "desktop":
+                messagebox.showinfo(
+                    "Desktop App Running",
+                    f"{profile.name} is already running as Desktop App. Stop it first to open Web Hub.",
+                )
+                return
+            url = self.pm.get_hub_url(profile) or f"http://localhost:{profile.hub_port}"
+            webbrowser.open(url)
             return
         try:
             self.pm.launch_hub(self.cfg, profile)
-            self.win.after(1200, lambda: webbrowser.open(f"http://127.0.0.1:{profile.hub_port}"))
+            self._wait_and_open_hub(profile, attempts=40)
         except Exception as exc:
             messagebox.showerror("Web Hub Failed", str(exc))
         self._refresh_statuses()
+
+    def _wait_and_open_hub(self, profile: Profile, attempts: int) -> None:
+        url = self.pm.get_hub_url(profile)
+        if url:
+            webbrowser.open(url)
+            return
+        if not self.pm.is_running(profile.id):
+            log_path = profile.profile_dir(DEFAULT_PROFILES_ROOT) / "hub.log"
+            details = log_path.read_text(encoding="utf-8", errors="ignore").strip() if log_path.is_file() else ""
+            messagebox.showerror("Web Hub Failed", details or "Web Hub exited unexpectedly.")
+            self._refresh_statuses()
+            return
+        if attempts > 0:
+            self.win.after(250, lambda: self._wait_and_open_hub(profile, attempts - 1))
+        else:
+            messagebox.showerror("Web Hub Timeout", f"Timed out waiting for {profile.name} Web Hub to start.")
 
     def _reset_profile(self, profile: Profile) -> None:
         if self.pm.is_running(profile.id):
