@@ -115,8 +115,11 @@ class TestCore(unittest.TestCase):
             self.assertIn("--disable-gpu-sandbox", cmd_dbus)
             self.assertIn(f"--user-data-dir={root / 'profile_2' / 'user-data'}", cmd_dbus)
             self.assertEqual(cmd_dbus[-1], "--new-window")
-            hub_cmd = build_hub_command("/usr/local/bin/agy", profile)
+            hub_cmd = build_hub_command("/usr/local/bin/agy", profile, use_dbus_session=False)
             self.assertEqual(hub_cmd, ["/usr/local/bin/agy", "--hub", "--hub-port", "4402"])
+            hub_cmd_dbus = build_hub_command("/usr/local/bin/agy", profile, use_dbus_session=True)
+            self.assertIn("dbus-run-session", hub_cmd_dbus[0])
+            self.assertEqual(hub_cmd_dbus[-4:], ["/usr/local/bin/agy", "--hub", "--hub-port", "4402"])
             self.assertEqual(
                 parse_hub_url("  Open in your browser:  http://localhost:4402/#t=abc123XYZ\n"),
                 "http://localhost:4402/#t=abc123XYZ",

@@ -573,6 +573,25 @@ def build_isolated_env(
     return env
 
 
+def _wrap_with_private_dbus(
+    app_cmd: List[str],
+    use_dbus_session: Optional[bool] = None,
+) -> Optional[List[str]]:
+    """Wrap command in a private D-Bus session + unlocked gnome-keyring on Linux."""
+    if IS_WINDOWS or use_dbus_session is False:
+        return None
+    dbus_bin = shutil.which("dbus-run-session") if IS_LINUX or use_dbus_session is True else None
+    if use_dbus_session is True and not dbus_bin:
+        dbus_bin = "dbus-run-session"
+    if not dbus_bin:
+        return None
+    unlock_and_exec = (
+        'printf "\\n" | gnome-keyring-daemon --unlock --components=secrets '
+        '>/dev/null 2>&1 || true; exec "$@"'
+    )
+    return [dbus_bin, "--", "sh", "-c", unlock_and_exec, "_", *app_cmd]
+
+
 def build_desktop_command(
     binary_path: str,
     profile: Profile,
@@ -597,33 +616,33 @@ def build_desktop_command(
         "--new-window",
     ])
 
-    if not IS_WINDOWS and use_dbus_session is not False:
-        dbus_bin = shutil.which("dbus-run-session") if IS_LINUX or use_dbus_session is True else None
-        if use_dbus_session is True and not dbus_bin:
-            dbus_bin = "dbus-run-session"
-        if dbus_bin:
-            # Each profile gets its own private D-Bus + unlocked gnome-keyring inside HOME
-            unlock_and_exec = (
-                'printf "\\n" | gnome-keyring-daemon --unlock --components=secrets '
-                '>/dev/null 2>&1 || true; exec "$@"'
-            )
-            return [dbus_bin, "--", "sh", "-c", unlock_and_exec, "_", *app_cmd]
+    wrapped = _wrap_with_private_dbus(app_cmd, use_dbus_session=use_dbus_session)
+    if wrapped is not None:
+        return wrapped
 
     if IS_LINUX:
         return [binary_path, "--no-sandbox", "--password-store=basic", *app_cmd[2:]]
     return [binary_path, f"--user-data-dir={profile.user_data_dir(root)}", "--new-window"]
 
 
-def build_hub_command(agy_path: str, profile: Profile) -> List[str]:
-    """Build the command to launch a lightweight agy Web Hub instance."""
+def build_hub_command(
+    agy_path: str,
+    profile: Profile,
+    use_dbus_session: Optional[bool] = None,
+) -> List[str]:
+    """Build the command to launch a lightweight isolated agy Web Hub instance."""
     if not agy_path:
         raise ValueError("agy CLI binary path is not configured.")
-    return [
+    app_cmd = [
         agy_path,
         "--hub",
         "--hub-port",
         str(profile.hub_port),
     ]
+    wrapped = _wrap_with_private_dbus(app_cmd, use_dbus_session=use_dbus_session)
+    if wrapped is not None:
+        return wrapped
+    return app_cmd
 
 
 def parse_hub_url(text: str) -> Optional[str]:
