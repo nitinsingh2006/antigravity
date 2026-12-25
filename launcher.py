@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import queue
+import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from typing import Optional
 import webbrowser
 
 from core import (
@@ -43,11 +46,11 @@ class MultiLauncherApp:
         self.win.configure(bg=BG)
 
         self.cfg: LauncherConfig = load_config(DEFAULT_PROFILES_ROOT)
+        self._async_queue = queue.Queue()
+        self._async_pending = 0
+        self._poll_after_id: Optional[str] = None
         if not self.cfg.profiles:
             self.cfg = ensure_profile_count(self.cfg, 8, DEFAULT_PROFILES_ROOT)
-
-        if self.cfg.share_history:
-            sync_all_profiles_history(self.cfg, DEFAULT_PROFILES_ROOT)
 
         self.pm = ProcessManager(DEFAULT_PROFILES_ROOT)
         self._row_widgets: dict[int, dict[str, tk.Widget]] = {}
@@ -55,6 +58,12 @@ class MultiLauncherApp:
         self._build_ui()
         self._render_profiles()
         self._poll_status()
+        if self.cfg.share_history:
+            cfg = self.cfg
+            self._run_async(
+                lambda: sync_all_profiles_history(cfg, DEFAULT_PROFILES_ROOT),
+                lambda _res, _err: None,
+            )
 
     def _build_ui(self) -> None:
         # Header
@@ -198,29 +207,78 @@ class MultiLauncherApp:
         self.cfg.binary_path = self.binary_var.get().strip()
         save_config(self.cfg, DEFAULT_PROFILES_ROOT)
 
+    def _drain_async_queue(self) -> None:
+        while True:
+            try:
+                on_done, result, err = self._async_queue.get_nowait()
+            except queue.Empty:
+                break
+            self._async_pending = max(0, self._async_pending - 1)
+            on_done(result, err)
+        if self._async_pending > 0:
+            try:
+                self.win.after(25, self._drain_async_queue)
+            except tk.TclError:
+                pass
+
+    def _run_async(self, work, on_done) -> None:
+        """Run blocking *work* in a background thread and deliver *on_done(result, err)* via queue."""
+        self._async_pending += 1
+        if self._async_pending == 1:
+            try:
+                self.win.after(25, self._drain_async_queue)
+            except tk.TclError:
+                pass
+
+        def _worker() -> None:
+            result = None
+            err: Optional[Exception] = None
+            try:
+                result = work()
+            except Exception as exc:  # noqa: BLE001
+                err = exc
+            self._async_queue.put((on_done, result, err))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def _toggle_share_history(self) -> None:
         self.cfg.share_history = bool(self.share_history_var.get())
         save_config(self.cfg, DEFAULT_PROFILES_ROOT)
         if self.cfg.share_history:
-            sync_all_profiles_history(self.cfg, DEFAULT_PROFILES_ROOT, running_ids=self.pm.running_ids())
+            cfg = self.cfg
+            active = self.pm.running_ids()
+            self._run_async(
+                lambda: sync_all_profiles_history(cfg, DEFAULT_PROFILES_ROOT, running_ids=active),
+                lambda _res, _err: None,
+            )
 
     def _sync_history_now(self) -> None:
         if not self.cfg.share_history:
             messagebox.showinfo("Shared History Off", "Enable 'Share Chat History & Projects' first.")
             return
         active = self.pm.running_ids()
-        count = sync_all_profiles_history(
-            self.cfg, DEFAULT_PROFILES_ROOT, running_ids=active
-        )
-        warmed = 0
-        for profile in self.cfg.profiles:
-            if profile.id in active and self.pm.get_mode(profile.id) == "desktop":
-                if warm_desktop_trajectories(profile, DEFAULT_PROFILES_ROOT, wait_seconds=0.5) > 0:
-                    warmed += 1
-        msg = f"Synced chat history & projects for {count} stopped profile(s)."
-        if warmed:
-            msg += f"\nLive-refreshed {warmed} running Desktop profile(s)."
-        messagebox.showinfo("History Refreshed", msg)
+        cfg = self.cfg
+
+        def _work():
+            count = sync_all_profiles_history(cfg, DEFAULT_PROFILES_ROOT, running_ids=active)
+            warmed = 0
+            for profile in cfg.profiles:
+                if profile.id in active and self.pm.get_mode(profile.id) == "desktop":
+                    if warm_desktop_trajectories(profile, DEFAULT_PROFILES_ROOT, wait_seconds=0.5) > 0:
+                        warmed += 1
+            return count, warmed
+
+        def _done(res, err: Optional[Exception]) -> None:
+            if err is not None:
+                messagebox.showerror("History Refresh Failed", str(err))
+                return
+            count, warmed = res
+            msg = f"Synced chat history & projects for {count} stopped profile(s)."
+            if warmed:
+                msg += f"\nLive-refreshed {warmed} running Desktop profile(s)."
+            messagebox.showinfo("History Refreshed", msg)
+
+        self._run_async(_work, _done)
 
     def _apply_count(self) -> None:
         try:
@@ -385,15 +443,35 @@ class MultiLauncherApp:
         return True
 
     def _toggle_desktop(self, profile: Profile) -> None:
+        widgets = self._row_widgets.get(profile.id)
+        toggle_btn = widgets.get("toggle") if widgets else None
         if self.pm.is_running(profile.id):
-            self.pm.stop(profile.id)
-        else:
-            if not self._ensure_binary_path():
-                return
-            try:
-                self.pm.launch_desktop(self.cfg, profile)
-            except Exception as exc:
-                messagebox.showerror("Launch Failed", str(exc))
+            if toggle_btn is not None:
+                toggle_btn.configure(state="disabled", text="Stopping...")
+            self._run_async(
+                lambda: self.pm.stop(profile.id),
+                lambda _res, _err: self._finish_toggle_btn(toggle_btn),
+            )
+            return
+
+        if not self._ensure_binary_path():
+            return
+        if toggle_btn is not None:
+            toggle_btn.configure(state="disabled", text="Starting...")
+        cfg = self.cfg
+
+        def _done(_res, err: Optional[Exception]) -> None:
+            if toggle_btn is not None and toggle_btn.winfo_exists():
+                toggle_btn.configure(state="normal")
+            if err is not None:
+                messagebox.showerror("Launch Failed", str(err))
+            self._refresh_statuses()
+
+        self._run_async(lambda: self.pm.launch_desktop(cfg, profile), _done)
+
+    def _finish_toggle_btn(self, toggle_btn) -> None:
+        if toggle_btn is not None and toggle_btn.winfo_exists():
+            toggle_btn.configure(state="normal")
         self._refresh_statuses()
 
     def _launch_hub(self, profile: Profile) -> None:
@@ -408,12 +486,16 @@ class MultiLauncherApp:
             url = self.pm.get_hub_url(profile) or f"http://localhost:{profile.hub_port}"
             webbrowser.open(url)
             return
-        try:
-            self.pm.launch_hub(self.cfg, profile)
-            self._wait_and_open_hub(profile, attempts=40)
-        except Exception as exc:
-            messagebox.showerror("Web Hub Failed", str(exc))
-        self._refresh_statuses()
+        cfg = self.cfg
+
+        def _done(_res, err: Optional[Exception]) -> None:
+            if err is not None:
+                messagebox.showerror("Web Hub Failed", str(err))
+            else:
+                self._wait_and_open_hub(profile, attempts=40)
+            self._refresh_statuses()
+
+        self._run_async(lambda: self.pm.launch_hub(cfg, profile), _done)
 
     def _wait_and_open_hub(self, profile: Profile, attempts: int) -> None:
         url = self.pm.get_hub_url(profile)
@@ -439,7 +521,10 @@ class MultiLauncherApp:
             "Reset Profile",
             f"Clear saved login & session data for {profile.name}?",
         ):
-            self.pm.reset_profile_data(profile)
+            self._run_async(
+                lambda: self.pm.reset_profile_data(profile),
+                lambda _res, err: messagebox.showerror("Reset Failed", str(err)) if err else None,
+            )
 
     def _launch_all(self) -> None:
         stopped = [p for p in self.cfg.profiles if not self.pm.is_running(p.id)]
@@ -452,17 +537,21 @@ class MultiLauncherApp:
                 return
         if not self._ensure_binary_path():
             return
-        for profile in stopped:
-            try:
-                self.pm.launch_desktop(self.cfg, profile)
-            except Exception as exc:
-                messagebox.showerror("Launch Failed", f"{profile.name}: {exc}")
-                break
-        self._refresh_statuses()
+        cfg = self.cfg
+
+        def _work() -> None:
+            for profile in stopped:
+                self.pm.launch_desktop(cfg, profile)
+
+        def _done(_res, err: Optional[Exception]) -> None:
+            if err is not None:
+                messagebox.showerror("Launch Failed", str(err))
+            self._refresh_statuses()
+
+        self._run_async(_work, _done)
 
     def _stop_all(self) -> None:
-        self.pm.stop_all()
-        self._refresh_statuses()
+        self._run_async(self.pm.stop_all, lambda _res, _err: self._refresh_statuses())
 
     def _refresh_statuses(self) -> None:
         for profile in self.cfg.profiles:
@@ -481,7 +570,7 @@ class MultiLauncherApp:
 
     def _poll_status(self) -> None:
         self._refresh_statuses()
-        self.win.after(1500, self._poll_status)
+        self._poll_after_id = self.win.after(1500, self._poll_status)
 
 
 def _resolve_icon_path() -> Path:
@@ -511,7 +600,8 @@ def main() -> None:
             )
             if not ok:
                 return
-            app.pm.stop_all()
+            app._run_async(app.pm.stop_all, lambda _res, _err: root_win.destroy())
+            return
         root_win.destroy()
 
     root_win.protocol("WM_DELETE_WINDOW", on_close)
