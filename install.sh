@@ -87,6 +87,7 @@ has_antigravity_desktop() {
     [ -x "/Applications/Antigravity.app/Contents/MacOS/Antigravity" ] && return 0
     [ -x "$HOME/Applications/Antigravity.app/Contents/MacOS/Antigravity" ] && return 0
     command -v antigravity >/dev/null 2>&1 && return 0
+    command -v antigravity-app >/dev/null 2>&1 && return 0
     return 1
   fi
   [ -x "$HOME/Downloads/Antigravity/Antigravity-x64/antigravity" ] && return 0
@@ -94,6 +95,7 @@ has_antigravity_desktop() {
   [ -x "/usr/bin/antigravity" ] && return 0
   [ -x "/usr/local/bin/antigravity" ] && return 0
   command -v antigravity >/dev/null 2>&1 && return 0
+  command -v antigravity-app >/dev/null 2>&1 && return 0
   return 1
 }
 
@@ -142,6 +144,8 @@ MISSING_PKGS=()
 INSTALL_BREW=0
 INSTALL_AGY=0
 DESKTOP_MISSING=0
+INSTALL_DESKTOP=0
+MANUAL_DESKTOP_REQUIRED=0
 
 # 0. macOS Homebrew (only needed if another brew-managed dependency is missing)
 NEED_BREW_FOR_DEPS=0
@@ -227,7 +231,14 @@ fi
 if has_antigravity_desktop; then
   echo "  [ok] Google Antigravity Desktop"
 else
-  echo "  [info] Google Antigravity Desktop not detected (official page: $OFFICIAL_DESKTOP_URL)"
+  echo "  [missing] Google Antigravity Desktop"
+  if [ "$OS_NAME" = "Linux" ] && [ "$PKG_MGR" = "apt" ]; then
+    MISSING_LABELS+=("Google Antigravity Desktop (official Google APT repository)")
+    INSTALL_DESKTOP=1
+    command -v gpg >/dev/null 2>&1 || MISSING_PKGS+=("gpg")
+  else
+    MANUAL_DESKTOP_REQUIRED=1
+  fi
   DESKTOP_MISSING=1
 fi
 
@@ -326,10 +337,61 @@ if [ "$INSTALL_AGY" -eq 1 ]; then
   curl -fsSL "$OFFICIAL_CLI_INSTALL_URL" | bash || fail "Official agy CLI installer failed. See $OFFICIAL_DESKTOP_URL."
 fi
 
+# The official unattended Desktop installation is currently documented only for
+# Debian/Ubuntu via Google's signed APT repository. Do not pretend an AppImage
+# or macOS DMG was installed when no supported unattended command exists.
+if [ "$INSTALL_DESKTOP" -eq 1 ]; then
+  command -v curl >/dev/null 2>&1 || fail "curl is required to install Google Antigravity Desktop. Install curl, then re-run."
+  echo "==> Installing Google Antigravity Desktop from Google's signed APT repository..."
+  $SUDO install -d -m 755 /etc/apt/keyrings || fail "Could not create APT keyring directory. Check sudo permissions."
+  curl -fsSL https://us-central1-apt.pkg.dev/doc/repo-signing-key.gpg | \
+    $SUDO gpg --dearmor --yes -o /etc/apt/keyrings/antigravity-repo-key.gpg || \
+    fail "Could not install Google's APT signing key. Check network/proxy and re-run."
+  echo "deb [signed-by=/etc/apt/keyrings/antigravity-repo-key.gpg] https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev/ antigravity-app-debian main" | \
+    $SUDO tee /etc/apt/sources.list.d/antigravity-app.list >/dev/null || \
+    fail "Could not configure the Google Antigravity APT repository. Check sudo permissions."
+  $SUDO apt-get update -y || fail "Could not refresh the Google Antigravity APT repository. Check network/proxy and re-run."
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y antigravity-app || \
+    fail "Google Antigravity Desktop installation failed. Run 'sudo apt install antigravity-app' after fixing the APT error."
+fi
+
+if [ "$MANUAL_DESKTOP_REQUIRED" -eq 1 ]; then
+  fail "Google provides no documented unattended Desktop installer for $OS_NAME/$PKG_MGR. Download the official installer from $OFFICIAL_DESKTOP_URL, install it, then re-run this command."
+fi
+
+repair_linux_sandbox() {
+  [ "$OS_NAME" = "Linux" ] || return 0
+  local desktop_bin helper owner mode
+  desktop_bin="$(command -v antigravity-app || command -v antigravity || true)"
+  [ -n "$desktop_bin" ] || return 0
+  helper="$(dirname "$desktop_bin")/chrome-sandbox"
+  [ -f "$helper" ] || return 0
+  owner="$(stat -c '%u' "$helper" 2>/dev/null || echo '?')"
+  mode="$(stat -c '%a' "$helper" 2>/dev/null || echo '?')"
+  if [ "$owner" = "0" ] && [ "$mode" = "4755" ]; then
+    echo "  [ok] chrome-sandbox permissions"
+    return 0
+  fi
+  echo "  [warning] chrome-sandbox permissions are owner=$owner mode=$mode; Chromium sandbox cannot start."
+  if prompt_yn "Repair chrome-sandbox owner/mode with sudo"; then
+    $SUDO chown root:root "$helper" && $SUDO chmod 4755 "$helper" || {
+      echo "  [warning] Sandbox repair failed; launcher will use --no-sandbox only for this broken installation."
+      return 0
+    }
+    echo "  [ok] chrome-sandbox permissions repaired"
+  else
+    echo "  [warning] Sandbox repair declined; launcher will use --no-sandbox only for this broken installation."
+  fi
+}
+
+repair_linux_sandbox
+
 # Verify core requirements after install
 command -v git >/dev/null 2>&1 || fail "git is still not available after installation."
 python_meets_min_version || fail "Python 3.9+ is still not available after installation."
 has_tkinter || fail "Tkinter is still not available after installation."
+has_antigravity_desktop || fail "Google Antigravity Desktop is still not detectable after installation. Restart the terminal and re-run; otherwise use $OFFICIAL_DESKTOP_URL."
+has_agy_cli || fail "agy is still not detectable after installation. Restart the terminal and re-run."
 
 # Clone or safely update repository (idempotent)
 echo "==> Preparing repository at $INSTALL_DIR..."
@@ -355,24 +417,23 @@ fi
 echo "==> Running setup.sh..."
 (cd "$INSTALL_DIR" && bash setup.sh) || fail "setup.sh failed. Check the output above."
 
-# Handle Google Antigravity Desktop manual official install if missing
-if [ "$DESKTOP_MISSING" -eq 1 ]; then
-  echo ""
-  echo "Note: Google Antigravity Desktop app was not detected."
-  echo "Official download page: $OFFICIAL_DESKTOP_URL"
-  if [ "$NO_WAIT" -eq 0 ] && [ "$ASSUME_YES" -eq 0 ] && [ -r /dev/tty ]; then
-    if prompt_yn "Open the official Google Antigravity download page now?"; then
-      open_url "$OFFICIAL_DESKTOP_URL"
-      echo "Waiting for Google Antigravity Desktop installation (press Enter to skip waiting)..." >/dev/tty
-      IFS= read -r _ </dev/tty || true
-      if has_antigravity_desktop; then
-        echo "  [ok] Google Antigravity Desktop detected!"
-      else
-        echo "  [info] Not detected yet — you can install it anytime from $OFFICIAL_DESKTOP_URL."
-      fi
-    fi
-  fi
+print_check() {
+  local label="$1"; shift
+  if "$@"; then echo "  PASS  $label"; else echo "  FAIL  $label"; return 1; fi
+}
+
+echo "==> Self-check"
+checks_ok=1
+print_check "Antigravity Desktop" has_antigravity_desktop || checks_ok=0
+print_check "agy CLI" has_agy_cli || checks_ok=0
+print_check "Python 3.9+" python_meets_min_version || checks_ok=0
+print_check "Tkinter" has_tkinter || checks_ok=0
+if [ "$OS_NAME" = "Linux" ]; then
+  print_check "Desktop shortcut" test -f "$HOME/Desktop/Antigravity-Multi.desktop" || checks_ok=0
+else
+  print_check "Application bundle" test -d "$HOME/Applications/Antigravity Multi.app" || checks_ok=0
 fi
+[ "$checks_ok" -eq 1 ] || fail "Self-check failed. Fix the FAIL line above, then re-run this command."
 
 echo ""
 echo "All set! Launch Antigravity Multi anytime with:"
@@ -381,4 +442,12 @@ if [ "$OS_NAME" = "Linux" ]; then
   echo "  (or double-click 'Antigravity Multi' on your Desktop)"
 elif [ "$OS_NAME" = "Darwin" ]; then
   echo "  (or double-click 'Antigravity Multi' on your Desktop / ~/Applications)"
+fi
+
+if [ "$OS_NAME" = "Darwin" ]; then
+  open "$HOME/Applications/Antigravity Multi.app" || fail "Installation passed but macOS could not open the launcher. Run $INSTALL_DIR/run.sh to see the error."
+elif [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
+  nohup "$INSTALL_DIR/run.sh" >/tmp/antigravity-multi-launcher.log 2>&1 &
+else
+  echo "Launcher not auto-opened: no graphical display is available. Run $INSTALL_DIR/run.sh from your desktop session."
 fi

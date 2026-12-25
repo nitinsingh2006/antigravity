@@ -9,6 +9,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import sqlite3
 import ssl
 import subprocess
@@ -50,6 +51,8 @@ def _binary_candidates() -> List[Path]:
         return candidates
     return [
         Path.home() / "Downloads" / "Antigravity" / "Antigravity-x64" / "antigravity",
+        Path("/usr/bin/antigravity-app"),
+        Path("/usr/local/bin/antigravity-app"),
         Path("/opt/antigravity/antigravity"),
         Path("/usr/bin/antigravity"),
         Path("/usr/local/bin/antigravity"),
@@ -122,7 +125,7 @@ def detect_antigravity_binary() -> str:
     for candidate in _binary_candidates():
         if candidate.is_file() and (IS_WINDOWS or os.access(candidate, os.X_OK)):
             return str(candidate)
-    for name in ("antigravity", "Antigravity", "Antigravity.exe"):
+    for name in ("antigravity", "antigravity-app", "Antigravity", "Antigravity.exe"):
         found = shutil.which(name)
         if found:
             return found
@@ -828,10 +831,12 @@ def build_desktop_command(
     if not binary_path:
         raise ValueError("Antigravity binary path is not configured.")
 
-    app_cmd = [
-        binary_path,
-    ]
+    app_cmd = [binary_path]
     if IS_LINUX:
+        if not linux_sandbox_available(binary_path):
+            # Only use this compatibility fallback after checking the packaged
+            # setuid helper. The installer attempts to repair it first.
+            app_cmd.append("--no-sandbox")
         # Avoid GNOME Wayland ping freezes ("Is Not Responding") with isolated D-Bus sessions
         if os.environ.get("DISPLAY"):
             app_cmd.append("--ozone-platform=x11")
@@ -849,6 +854,18 @@ def build_desktop_command(
         # when a private keyring/D-Bus session is unavailable.
         return [binary_path, "--password-store=basic", *app_cmd[1:]]
     return [binary_path, f"--user-data-dir={profile.user_data_dir(root)}", "--new-window"]
+
+
+def linux_sandbox_available(binary_path: str) -> bool:
+    """Check Chromium's setuid sandbox helper without changing its permissions."""
+    if not IS_LINUX:
+        return True
+    helper = Path(binary_path).parent / "chrome-sandbox"
+    try:
+        info = helper.stat()
+    except OSError:
+        return False
+    return info.st_uid == 0 and bool(info.st_mode & stat.S_ISUID) and os.access(helper, os.X_OK)
 
 
 def build_hub_command(
@@ -1094,6 +1111,14 @@ class ProcessManager:
         ensure_browser_shims(self.root, preferred_browser=cfg.preferred_browser)
         _cleanup_stale_locks(profile.user_data_dir(self.root))
         cmd = build_desktop_command(cfg.binary_path, profile, self.root)
+        if IS_LINUX and "--no-sandbox" in cmd:
+            warning_log = profile.profile_dir(self.root) / "desktop.log"
+            warning_log.parent.mkdir(parents=True, exist_ok=True)
+            warning_log.write_text(
+                "WARNING: chrome-sandbox is unavailable or incorrectly permissioned; "
+                "launching with --no-sandbox compatibility fallback. Re-run install.sh to repair it.\n",
+                encoding="utf-8",
+            )
         env = build_isolated_env(profile, root=self.root)
         popen_kwargs: Dict[str, object] = {
             "env": env,

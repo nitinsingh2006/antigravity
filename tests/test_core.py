@@ -19,6 +19,7 @@ from core import (
     build_desktop_command,
     build_hub_command,
     build_isolated_env,
+    linux_sandbox_available,
     choose_hub_port,
     ensure_browser_shims,
     ensure_profile_count,
@@ -63,6 +64,19 @@ class TestCore(unittest.TestCase):
                 self.assertTrue(pm.stop(1))
             self.assertEqual(run.call_args.args[0], ["taskkill", "/T", "/PID", "1234"])
 
+    def test_linux_sandbox_requires_root_setuid_helper(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "antigravity"
+            binary.write_text("", encoding="utf-8")
+            helper = Path(tmp) / "chrome-sandbox"
+            helper.write_text("", encoding="utf-8")
+            helper.chmod(0o755)
+            with mock.patch("core.IS_LINUX", True):
+                self.assertFalse(linux_sandbox_available(str(binary)))
+                fake_stat = mock.Mock(st_uid=0, st_mode=0o4755)
+                with mock.patch.object(Path, "stat", return_value=fake_stat):
+                    self.assertTrue(linux_sandbox_available(str(binary)))
+
     def test_windows_installer_requires_google_publisher_verification(self) -> None:
         installer = (Path(__file__).resolve().parents[1] / "install.ps1").read_text(encoding="utf-8")
         self.assertIn("Google.Antigravity", installer)
@@ -70,6 +84,15 @@ class TestCore(unittest.TestCase):
         self.assertIn("winget show --id $PackageId -e --source winget", installer)
         self.assertIn("Publisher", installer)
         self.assertIn("Refusing to install", installer)
+
+    def test_posix_installer_has_official_desktop_and_sandbox_paths(self) -> None:
+        installer = (Path(__file__).resolve().parents[1] / "install.sh").read_text(encoding="utf-8")
+        self.assertIn("antigravity-auto-updater-dev", installer)
+        self.assertIn("apt-get install -y antigravity-app", installer)
+        self.assertIn("repair_linux_sandbox", installer)
+        self.assertIn("chmod 4755", installer)
+        self.assertIn("==> Self-check", installer)
+        self.assertIn("Google provides no documented unattended Desktop installer", installer)
 
     def test_hub_wait_budget_and_redacted_failure_log(self) -> None:
         self.assertGreaterEqual(HUB_START_TIMEOUT_SECONDS, 90)
@@ -239,7 +262,8 @@ class TestCore(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             profile = Profile(id=2, name="Profile 2", email_label="a@b.com", hub_port=4402)
-            cmd_basic = build_desktop_command("/opt/antigravity", profile, root=root, use_dbus_session=False)
+            with mock.patch("core.linux_sandbox_available", return_value=True):
+                cmd_basic = build_desktop_command("/opt/antigravity", profile, root=root, use_dbus_session=False)
             self.assertEqual(cmd_basic[0], "/opt/antigravity")
             self.assertIn(f"--user-data-dir={root / 'profile_2' / 'user-data'}", cmd_basic)
             self.assertEqual(cmd_basic[-1], "--new-window")
@@ -248,7 +272,8 @@ class TestCore(unittest.TestCase):
                 self.assertNotIn("--no-sandbox", cmd_basic)
                 self.assertNotIn("--disable-gpu-sandbox", cmd_basic)
 
-            cmd_dbus = build_desktop_command("/opt/antigravity", profile, root=root, use_dbus_session=True)
+            with mock.patch("core.linux_sandbox_available", return_value=True):
+                cmd_dbus = build_desktop_command("/opt/antigravity", profile, root=root, use_dbus_session=True)
             self.assertIn("/opt/antigravity", cmd_dbus)
             self.assertIn(f"--user-data-dir={root / 'profile_2' / 'user-data'}", cmd_dbus)
             self.assertEqual(cmd_dbus[-1], "--new-window")
@@ -256,6 +281,10 @@ class TestCore(unittest.TestCase):
                 self.assertIn("dbus-run-session", cmd_dbus[0])
                 self.assertNotIn("--no-sandbox", cmd_dbus)
                 self.assertNotIn("--disable-gpu-sandbox", cmd_dbus)
+            if IS_LINUX:
+                with mock.patch("core.linux_sandbox_available", return_value=False):
+                    fallback = build_desktop_command("/opt/antigravity", profile, root=root, use_dbus_session=False)
+                self.assertIn("--no-sandbox", fallback)
             hub_cmd = build_hub_command("/usr/local/bin/agy", profile, use_dbus_session=False)
             self.assertEqual(hub_cmd, ["/usr/local/bin/agy", "--hub", "--hub-port", "4402"])
             if not IS_WINDOWS:
