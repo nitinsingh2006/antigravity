@@ -990,6 +990,7 @@ def redact_sensitive_text(text: str) -> str:
         r"\1\2[REDACTED]",
         text,
     )
+    text = re.sub(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "[REDACTED_EMAIL]", text)
     return text
 
 
@@ -1012,6 +1013,7 @@ class ProcessManager:
         self._profiles: Dict[int, Profile] = {}
         self._share_flags: Dict[int, bool] = {}
         self._modes: Dict[int, str] = {}
+        self._hub_urls: Dict[int, str] = {}
 
     def get_mode(self, profile_id: int) -> Optional[str]:
         if not self.is_running(profile_id):
@@ -1019,7 +1021,37 @@ class ProcessManager:
         return self._modes.get(profile_id)
 
     def get_hub_url(self, profile: Profile) -> Optional[str]:
-        """Return the tokenized Web Hub URL from the profile's hub.log if ready."""
+        """Return the tokenized Web Hub URL captured from its process output."""
+        if self._hub_urls.get(profile.id):
+            return self._hub_urls[profile.id]
+        # hub.log is intentionally redacted; never reconstruct a URL from it.
+        return None
+
+    def _capture_process_output(self, profile: Profile, proc: subprocess.Popen, mode: str) -> None:
+        """Persist redacted diagnostics without losing the in-memory hub URL."""
+        log_path = profile.profile_dir(self.root) / f"{mode}.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+
+        def _copy() -> None:
+            stream = proc.stdout
+            if stream is None:
+                return
+            try:
+                with open(log_path, "a", encoding="utf-8") as log_file:
+                    for line in iter(stream.readline, ""):
+                        if mode == "hub":
+                            url = parse_hub_url(line)
+                            if url:
+                                self._hub_urls[profile.id] = url
+                        log_file.write(redact_sensitive_text(line))
+                        log_file.flush()
+            finally:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+        threading.Thread(target=_copy, daemon=True, name=f"antigravity-{mode}-log-{profile.id}").start()
         log_path = profile.profile_dir(self.root) / "hub.log"
         if not log_path.is_file():
             return None
@@ -1035,6 +1067,7 @@ class ProcessManager:
         if proc.poll() is not None:
             del self._procs[profile_id]
             self._modes.pop(profile_id, None)
+            self._hub_urls.pop(profile_id, None)
             prof = self._profiles.pop(profile_id, None)
             if prof is not None and self._share_flags.pop(profile_id, False):
                 sync_profile_summary_db(prof, self.root, push=True, pull=False)
@@ -1065,8 +1098,10 @@ class ProcessManager:
         popen_kwargs: Dict[str, object] = {
             "env": env,
             "cwd": str(Path(cfg.binary_path).parent),
-            "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "bufsize": 1,
         }
         if IS_WINDOWS:
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -1077,6 +1112,7 @@ class ProcessManager:
         self._profiles[profile.id] = profile
         self._share_flags[profile.id] = cfg.share_history
         self._modes[profile.id] = "desktop"
+        self._capture_process_output(profile, proc, "desktop")
         if cfg.share_history and IS_LINUX:
             def _warm_later() -> None:
                 # Wait briefly so the new language_server writes its fresh port/pid to log
@@ -1114,25 +1150,25 @@ class ProcessManager:
         # announcement visible promptly on Windows as well as POSIX platforms.
         env.setdefault("PYTHONUNBUFFERED", "1")
         log_path = profile.profile_dir(self.root) / "hub.log"
-        log_file = open(log_path, "w", encoding="utf-8")
+        log_path.write_text("", encoding="utf-8")
         popen_kwargs: Dict[str, object] = {
             "env": env,
             "cwd": str(Path.home()),
-            "stdout": log_file,
+            "stdout": subprocess.PIPE,
             "stderr": subprocess.STDOUT,
+            "text": True,
+            "bufsize": 1,
         }
         if IS_WINDOWS:
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         else:
             popen_kwargs["start_new_session"] = True
-        try:
-            proc = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]
-        finally:
-            log_file.close()
+        proc = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]
         self._procs[profile.id] = proc
         self._profiles[profile.id] = profile
         self._share_flags[profile.id] = cfg.share_history
         self._modes[profile.id] = "hub"
+        self._capture_process_output(profile, proc, "hub")
         return proc.pid
 
     def stop(self, profile_id: int) -> bool:
@@ -1140,6 +1176,7 @@ class ProcessManager:
         prof = self._profiles.pop(profile_id, None)
         should_sync = self._share_flags.pop(profile_id, False)
         self._modes.pop(profile_id, None)
+        self._hub_urls.pop(profile_id, None)
         if proc is None or proc.poll() is not None:
             self._procs.pop(profile_id, None)
             if prof is not None and should_sync:

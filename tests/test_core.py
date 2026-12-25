@@ -2,7 +2,10 @@
 
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -87,6 +90,29 @@ class TestCore(unittest.TestCase):
             self.assertIn("access_token=[REDACTED]", details)
             self.assertNotIn("secret-token", details)
             self.assertEqual(redact_sensitive_text("password: abc"), "password:[REDACTED]")
+            self.assertEqual(redact_sensitive_text("user@example.com"), "[REDACTED_EMAIL]")
+
+    def test_hub_output_keeps_url_in_memory_and_redacts_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = Profile(id=1, name="Profile 1")
+            proc = subprocess.Popen(
+                [sys.executable, "-c", "print('http://localhost:4401/#t=hub-token user@example.com')"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            pm = ProcessManager(root)
+            pm._capture_process_output(profile, proc, "hub")
+            proc.wait(timeout=5)
+            deadline = time.monotonic() + 2
+            while pm.get_hub_url(profile) is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(pm.get_hub_url(profile), "http://localhost:4401/#t=hub-token")
+            log = (profile.profile_dir(root) / "hub.log").read_text(encoding="utf-8")
+            self.assertNotIn("hub-token", log)
+            self.assertNotIn("user@example.com", log)
 
     def test_corrupt_config_is_backed_up_and_stale_paths_are_repaired(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
