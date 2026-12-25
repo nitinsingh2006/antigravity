@@ -830,10 +830,8 @@ def build_desktop_command(
 
     app_cmd = [
         binary_path,
-        "--no-sandbox",
     ]
     if IS_LINUX:
-        app_cmd.append("--disable-gpu-sandbox")
         # Avoid GNOME Wayland ping freezes ("Is Not Responding") with isolated D-Bus sessions
         if os.environ.get("DISPLAY"):
             app_cmd.append("--ozone-platform=x11")
@@ -847,7 +845,9 @@ def build_desktop_command(
         return wrapped
 
     if IS_LINUX:
-        return [binary_path, "--no-sandbox", "--password-store=basic", *app_cmd[2:]]
+        # Keep Chromium's sandbox enabled. Basic storage is only the fallback
+        # when a private keyring/D-Bus session is unavailable.
+        return [binary_path, "--password-store=basic", *app_cmd[1:]]
     return [binary_path, f"--user-data-dir={profile.user_data_dir(root)}", "--new-window"]
 
 
@@ -1147,7 +1147,14 @@ class ProcessManager:
             return False
         try:
             if IS_WINDOWS:
-                proc.terminate()
+                # Electron/agy spawn children; terminate the complete tree even
+                # when the launcher itself is closing after a crash.
+                subprocess.run(
+                    ["taskkill", "/T", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
                 try:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:

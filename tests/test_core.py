@@ -43,6 +43,23 @@ class TestCore(unittest.TestCase):
             chosen = choose_hub_port(profile)
         self.assertEqual(chosen, blocked_port + 1)
 
+    def test_windows_stop_requests_process_tree_termination(self) -> None:
+        class FakeProcess:
+            pid = 1234
+
+            def poll(self):
+                return None
+
+            def wait(self, timeout=None):
+                return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pm = ProcessManager(Path(tmp))
+            pm._procs[1] = FakeProcess()  # type: ignore[assignment]
+            with mock.patch("core.IS_WINDOWS", True), mock.patch("core.subprocess.run") as run:
+                self.assertTrue(pm.stop(1))
+            self.assertEqual(run.call_args.args[0], ["taskkill", "/T", "/PID", "1234"])
+
     def test_windows_installer_requires_google_publisher_verification(self) -> None:
         installer = (Path(__file__).resolve().parents[1] / "install.ps1").read_text(encoding="utf-8")
         self.assertIn("Google.Antigravity", installer)
@@ -201,9 +218,9 @@ class TestCore(unittest.TestCase):
             self.assertIn(f"--user-data-dir={root / 'profile_2' / 'user-data'}", cmd_basic)
             self.assertEqual(cmd_basic[-1], "--new-window")
             if IS_LINUX:
-                self.assertIn("--no-sandbox", cmd_basic)
                 self.assertIn("--password-store=basic", cmd_basic)
-                self.assertIn("--disable-gpu-sandbox", cmd_basic)
+                self.assertNotIn("--no-sandbox", cmd_basic)
+                self.assertNotIn("--disable-gpu-sandbox", cmd_basic)
 
             cmd_dbus = build_desktop_command("/opt/antigravity", profile, root=root, use_dbus_session=True)
             self.assertIn("/opt/antigravity", cmd_dbus)
@@ -211,9 +228,8 @@ class TestCore(unittest.TestCase):
             self.assertEqual(cmd_dbus[-1], "--new-window")
             if not IS_WINDOWS:
                 self.assertIn("dbus-run-session", cmd_dbus[0])
-                self.assertIn("--no-sandbox", cmd_dbus)
-                if IS_LINUX:
-                    self.assertIn("--disable-gpu-sandbox", cmd_dbus)
+                self.assertNotIn("--no-sandbox", cmd_dbus)
+                self.assertNotIn("--disable-gpu-sandbox", cmd_dbus)
             hub_cmd = build_hub_command("/usr/local/bin/agy", profile, use_dbus_session=False)
             self.assertEqual(hub_cmd, ["/usr/local/bin/agy", "--hub", "--hub-port", "4402"])
             if not IS_WINDOWS:
