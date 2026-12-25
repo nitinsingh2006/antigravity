@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from core import (
     IS_LINUX,
@@ -53,10 +54,37 @@ class TestCore(unittest.TestCase):
             self.assertIn("access_token=[REDACTED]", details)
             self.assertNotIn("secret-token", details)
             self.assertEqual(redact_sensitive_text("password: abc"), "password:[REDACTED]")
+
+    def test_corrupt_config_is_backed_up_and_stale_paths_are_repaired(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            root.mkdir(exist_ok=True)
+            (root / "config.json").write_text("{not json", encoding="utf-8")
+            cfg = load_config(root)
+            self.assertEqual(cfg.profiles, [])
+            self.assertFalse((root / "config.json").exists())
+            self.assertEqual(len(list(root.glob("config.json.corrupt-*"))), 1)
+
+            valid = root / "agy"
+            valid.write_text("#!/bin/sh\n", encoding="utf-8")
+            valid.chmod(0o755)
+            (root / "config.json").write_text(
+                '{"binary_path": "/gone/desktop", "agy_path": "' + str(valid) + '", "profiles": []}',
+                encoding="utf-8",
+            )
+            with mock.patch("core.detect_antigravity_binary", return_value="/detected/desktop"):
+                repaired = load_config(root)
+            self.assertEqual(repaired.binary_path, "/detected/desktop")
+            self.assertEqual(repaired.agy_path, str(valid))
     def test_ensure_profile_count_creates_isolated_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            cfg = LauncherConfig(binary_path="/usr/bin/antigravity", agy_path="/usr/bin/agy")
+            desktop = root / "antigravity"
+            agy = root / "agy"
+            for executable in (desktop, agy):
+                executable.write_text("#!/bin/sh\n", encoding="utf-8")
+                executable.chmod(0o755)
+            cfg = LauncherConfig(binary_path=str(desktop), agy_path=str(agy))
             cfg = ensure_profile_count(cfg, 8, root=root)
 
             self.assertEqual(len(cfg.profiles), 8)
@@ -70,7 +98,7 @@ class TestCore(unittest.TestCase):
 
             reloaded = load_config(root)
             self.assertEqual(len(reloaded.profiles), 8)
-            self.assertEqual(reloaded.binary_path, "/usr/bin/antigravity")
+            self.assertEqual(reloaded.binary_path, str(desktop))
 
     def test_build_isolated_env_overrides_home_and_xdg(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

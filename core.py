@@ -41,8 +41,11 @@ def _binary_candidates() -> List[Path]:
         prog_files = os.environ.get("ProgramFiles")
         if local_app:
             candidates.append(Path(local_app) / "Programs" / "Antigravity" / "Antigravity.exe")
+            candidates.append(Path(local_app) / "Google" / "Antigravity" / "Antigravity.exe")
+            candidates.append(Path(local_app) / "Google" / "Antigravity" / "Application" / "Antigravity.exe")
         if prog_files:
             candidates.append(Path(prog_files) / "Antigravity" / "Antigravity.exe")
+            candidates.append(Path(prog_files) / "Google" / "Antigravity" / "Antigravity.exe")
         return candidates
     return [
         Path.home() / "Downloads" / "Antigravity" / "Antigravity-x64" / "antigravity",
@@ -53,6 +56,34 @@ def _binary_candidates() -> List[Path]:
 
 
 DEFAULT_BINARY_CANDIDATES = _binary_candidates()
+
+
+def _existing_executable(path: str) -> bool:
+    """Check configured executable paths without executing or modifying them."""
+    candidate = Path(os.path.expandvars(os.path.expanduser(path)))
+    return candidate.is_file() and (IS_WINDOWS or os.access(candidate, os.X_OK))
+
+
+def _windows_app_path(executable_name: str) -> str:
+    """Read an App Paths registration when running on Windows."""
+    if not IS_WINDOWS:
+        return ""
+    try:
+        import winreg  # type: ignore[import-not-found]
+
+        locations = (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE)
+        subkey = rf"Software\Microsoft\Windows\CurrentVersion\App Paths\{executable_name}"
+        for hive in locations:
+            try:
+                with winreg.OpenKey(hive, subkey) as key:
+                    value, _kind = winreg.QueryValueEx(key, None)
+                if _existing_executable(str(value)):
+                    return str(value)
+            except OSError:
+                continue
+    except (ImportError, OSError):
+        pass
+    return ""
 
 
 @dataclass
@@ -94,6 +125,9 @@ def detect_antigravity_binary() -> str:
         found = shutil.which(name)
         if found:
             return found
+    registry_path = _windows_app_path("Antigravity.exe")
+    if registry_path:
+        return registry_path
     return ""
 
 
@@ -106,7 +140,35 @@ def detect_agy_binary() -> str:
     local_bin = Path.home() / ".local" / "bin" / ("agy.exe" if IS_WINDOWS else "agy")
     if local_bin.is_file() and (IS_WINDOWS or os.access(local_bin, os.X_OK)):
         return str(local_bin)
+    if IS_WINDOWS:
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            for candidate in (
+                Path(local_app) / "agy" / "bin" / "agy.exe",
+                Path(local_app) / "Google" / "Antigravity" / "agy.exe",
+            ):
+                if candidate.is_file():
+                    return str(candidate)
+        registry_path = _windows_app_path("agy.exe")
+        if registry_path:
+            return registry_path
     return ""
+
+
+def _backup_corrupt_config(config_path: Path) -> None:
+    """Keep an unreadable config for recovery instead of silently discarding it."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = config_path.with_name(f"config.json.corrupt-{stamp}")
+    suffix = 1
+    while backup.exists():
+        backup = config_path.with_name(f"config.json.corrupt-{stamp}-{suffix}")
+        suffix += 1
+    try:
+        config_path.replace(backup)
+    except OSError:
+        # A config we cannot move remains in place; returning defaults is safer
+        # than overwriting it in this launch.
+        pass
 
 
 def load_config(root: Path = DEFAULT_PROFILES_ROOT) -> LauncherConfig:
@@ -115,17 +177,23 @@ def load_config(root: Path = DEFAULT_PROFILES_ROOT) -> LauncherConfig:
     if config_path.is_file():
         try:
             raw = json.loads(config_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("config root must be an object")
             profiles = [Profile(**p) for p in raw.get("profiles", [])]
+            saved_binary = str(raw.get("binary_path", "") or "")
+            saved_agy = str(raw.get("agy_path", "") or "")
             cfg = LauncherConfig(
-                binary_path=raw.get("binary_path", "") or detect_antigravity_binary(),
-                agy_path=raw.get("agy_path", "") or detect_agy_binary(),
+                # Old/empty paths are repaired in memory on launch. save_config
+                # persists the repair only when the user changes configuration.
+                binary_path=saved_binary if _existing_executable(saved_binary) else detect_antigravity_binary(),
+                agy_path=saved_agy if _existing_executable(saved_agy) else detect_agy_binary(),
                 share_history=bool(raw.get("share_history", True)),
                 preferred_browser=raw.get("preferred_browser", ""),
                 profiles=profiles,
             )
             return cfg
-        except (OSError, ValueError, TypeError):
-            pass
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            _backup_corrupt_config(config_path)
 
     return LauncherConfig(
         binary_path=detect_antigravity_binary(),
