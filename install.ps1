@@ -116,7 +116,7 @@ function Confirm-GoogleWingetPackage([string]$PackageId) {
         Fail "winget could not inspect $PackageId before install. Install it manually from $OfficialDesktopUrl. Details: $showOutput"
     }
     if ($showOutput -notmatch '(?im)^\s*Publisher\s*:\s*Google(?:\s|$)') {
-        Fail "Refusing to install $PackageId: winget publisher was not verified as Google. Details: $showOutput"
+        Fail "Refusing to install ${PackageId}: winget publisher was not verified as Google. Details: $showOutput"
     }
     Write-Host "  [verified] $PackageId publisher is Google"
 }

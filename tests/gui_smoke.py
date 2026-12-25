@@ -17,6 +17,7 @@ class TestGuiSmoke(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(launcher, "DEFAULT_PROFILES_ROOT", Path(tmp)):
                 root = tk.Tk()
+                app = None
                 try:
                     app = launcher.MultiLauncherApp(root)
                     root.update_idletasks()
@@ -47,7 +48,7 @@ class TestGuiSmoke(unittest.TestCase):
                         self.assertTrue(responded["event_loop"], "Tkinter event loop did not respond during launch")
                         self.assertTrue(launch.called, "Desktop launch was not invoked")
                 finally:
-                    if getattr(app, "_poll_after_id", None) is not None:
+                    if app is not None and getattr(app, "_poll_after_id", None) is not None:
                         try:
                             root.after_cancel(app._poll_after_id)
                         except tk.TclError:
