@@ -20,16 +20,24 @@
 
 ## 3-Step Quick Start
 
-> **Clone the repository first** — `setup.sh` and `setup.ps1` only run from inside a cloned copy.
+1. **One-Command Install** (works even without Git — checks dependencies, lists anything missing, asks **Y/N** before installing, clones/updates the repo, and creates your Desktop icon):
 
-1. **Clone & Run Setup** (choose your OS below):
+   > Inspect the scripts first: [install.sh](https://github.com/nitinsingh2006/antigravity-multi/blob/main/install.sh) (Linux/macOS) · [install.ps1](https://github.com/nitinsingh2006/antigravity-multi/blob/main/install.ps1) (Windows)
 
-   **Linux**
+   **Linux / macOS**
    ```bash
-   git clone https://github.com/nitinsingh2006/antigravity-multi.git && cd antigravity-multi && bash setup.sh && ./run.sh
+   curl -fsSL https://raw.githubusercontent.com/nitinsingh2006/antigravity-multi/main/install.sh | bash
    ```
 
-   **macOS**
+   **Windows (PowerShell)**
+   ```powershell
+   irm https://raw.githubusercontent.com/nitinsingh2006/antigravity-multi/main/install.ps1 | iex
+   ```
+
+   <details>
+   <summary>Or clone manually (without the installer)</summary>
+
+   **Linux / macOS**
    ```bash
    git clone https://github.com/nitinsingh2006/antigravity-multi.git && cd antigravity-multi && bash setup.sh && ./run.sh
    ```
@@ -38,6 +46,7 @@
    ```powershell
    git clone https://github.com/nitinsingh2006/antigravity-multi.git; cd antigravity-multi; .\setup.ps1; .\run.bat
    ```
+   </details>
 
 2. **Create Profiles:** Set **Total Profiles** (`1–50`) and click **Create / Sync Profiles**.
 3. **Launch & Sign In Once:** Click **Launch App** (Desktop) or **Web Hub** (`agy --hub`), sign in per profile, and your logins stay isolated and persistent across restarts.
@@ -84,7 +93,7 @@
 - **RAM Usage:** Each full Desktop window uses significant memory. Create as many profiles as you need, and keep only a few running at once (or use **Web Hub** for lighter sessions).
 - **Custom Login Browser (Linux):** Login links open in your system default browser. To force a specific browser (e.g., Firefox), set `"preferred_browser": "firefox"` in `~/.antigravity-profiles/config.json`.
 - **Local Storage Only:** Everything is stored locally in `~/.antigravity-profiles/` — no external servers or cloud sync.
-- **Platform Testing Status:** Tested on Linux (Ubuntu). Windows and macOS setup/runtime scripts are implemented, **real-device testing on Windows and macOS is still pending** — reports and PRs are welcome.
+- **Platform Testing Status:** Tested on Linux (Ubuntu). Windows and macOS (`install.ps1`, `setup.ps1`, `run.bat`, and macOS `.app` bundle) are **untested** on real devices — reports and PRs are welcome.
 
 ## Contributing
 

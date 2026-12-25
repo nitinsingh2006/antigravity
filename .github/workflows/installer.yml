@@ -1,0 +1,96 @@
+name: Installer Tests
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ "test/**" ]
+  workflow_dispatch:
+
+jobs:
+  linux-distros:
+    name: Linux (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu
+            image: ubuntu:24.04
+          - name: Fedora
+            image: fedora:latest
+          - name: Arch
+            image: archlinux:latest
+          - name: openSUSE
+            image: opensuse/leap:latest
+
+    steps:
+      - name: Bootstrap curl & bash inside minimal container
+        run: |
+          if command -v apt-get >/dev/null 2>&1; then
+            apt-get update -y && apt-get install -y curl ca-certificates
+          elif command -v dnf >/dev/null 2>&1; then
+            dnf install -y curl ca-certificates
+          elif command -v pacman >/dev/null 2>&1; then
+            pacman -Sy --noconfirm --needed curl ca-certificates
+          elif command -v zypper >/dev/null 2>&1; then
+            zypper --non-interactive install curl ca-certificates
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Dry-run (detect missing deps)
+        run: bash install.sh --dry-run
+
+      - name: Run full installer (-y --no-wait)
+        env:
+          ANTIGRAVITY_MULTI_DIR: /tmp/antigravity-multi-test
+        run: |
+          bash install.sh -y --no-wait
+          # Verify idempotent re-run
+          bash install.sh -y --no-wait
+          test -f "$HOME/Desktop/Antigravity-Multi.desktop"
+          test -f "$HOME/.local/share/icons/antigravity-multi-logo.png"
+
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Dry-run (detect missing deps)
+        run: bash install.sh --dry-run
+
+      - name: Run full installer (-y --no-wait)
+        env:
+          ANTIGRAVITY_MULTI_DIR: /tmp/antigravity-multi-test
+        run: |
+          bash install.sh -y --no-wait
+          bash install.sh -y --no-wait
+          test -d "$HOME/Applications/Antigravity Multi.app"
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Dry-run (detect missing deps)
+        shell: pwsh
+        run: .\install.ps1 -DryRun
+
+      - name: Run full installer (-Yes -NoWait)
+        shell: pwsh
+        env:
+          ANTIGRAVITY_MULTI_DIR: C:\temp\antigravity-multi-test
+        run: |
+          .\install.ps1 -Yes -NoWait
+          .\install.ps1 -Yes -NoWait
+          $desktop = [Environment]::GetFolderPath("Desktop")
+          if (-not (Test-Path (Join-Path $desktop "Antigravity Multi.lnk"))) {
+            throw "Desktop shortcut was not created"
+          }
