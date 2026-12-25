@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Require running from inside the cloned repository
 if [ ! -f "$SCRIPT_DIR/launcher.py" ] || [ ! -f "$SCRIPT_DIR/core.py" ] || [ ! -d "$SCRIPT_DIR/.git" ]; then
   echo "Error: Please clone the repository first and run setup.sh from inside it:"
-  echo "  git clone https://github.com/nitinsingh2006/antigravity.git && cd antigravity && bash setup.sh"
+  echo "  git clone https://github.com/nitinsingh2006/antigravity-multi.git && cd antigravity-multi && bash setup.sh"
   exit 1
 fi
 

@@ -12,8 +12,8 @@ Thanks for your interest in improving **Antigravity Multi**! Bug reports, docs i
 ## Local Setup
 
 ```bash
-git clone https://github.com/nitinsingh2006/antigravity.git
-cd antigravity
+git clone https://github.com/nitinsingh2006/antigravity-multi.git
+cd antigravity-multi
 ```
 
 Make sure Python 3.9+ and Tkinter are installed (see [README.md](README.md#requirements)).

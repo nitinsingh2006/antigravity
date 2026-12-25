@@ -4,7 +4,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 if (-not (Test-Path (Join-Path $ScriptDir "launcher.py")) -or -not (Test-Path (Join-Path $ScriptDir "core.py")) -or -not (Test-Path (Join-Path $ScriptDir ".git"))) {
     Write-Host "Error: Please clone the repository first and run setup.ps1 from inside it:" -ForegroundColor Red
-    Write-Host "  git clone https://github.com/nitinsingh2006/antigravity.git; cd antigravity; .\setup.ps1"
+    Write-Host "  git clone https://github.com/nitinsingh2006/antigravity-multi.git; cd antigravity-multi; .\setup.ps1"
     exit 1
 }
 

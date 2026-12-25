@@ -4,7 +4,7 @@
   <p><strong>Run multiple isolated Google Antigravity accounts side-by-side with persistent logins and optional shared chat history.</strong></p>
 
   <p>
-    <a href="https://github.com/nitinsingh2006/antigravity/actions/workflows/tests.yml"><img src="https://github.com/nitinsingh2006/antigravity/actions/workflows/tests.yml/badge.svg" alt="Tests" /></a>
+    <a href="https://github.com/nitinsingh2006/antigravity-multi/actions/workflows/tests.yml"><img src="https://github.com/nitinsingh2006/antigravity-multi/actions/workflows/tests.yml/badge.svg" alt="Tests" /></a>
     <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-blue" alt="Platform" />
     <img src="https://img.shields.io/badge/python-3.9%2B-yellow" alt="Python" />
     <img src="https://img.shields.io/badge/dependencies-zero-brightgreen" alt="Zero Dependencies" />
@@ -26,17 +26,17 @@
 
    **Linux**
    ```bash
-   git clone https://github.com/nitinsingh2006/antigravity.git && cd antigravity && bash setup.sh && ./run.sh
+   git clone https://github.com/nitinsingh2006/antigravity-multi.git && cd antigravity-multi && bash setup.sh && ./run.sh
    ```
 
    **macOS**
    ```bash
-   git clone https://github.com/nitinsingh2006/antigravity.git && cd antigravity && bash setup.sh && ./run.sh
+   git clone https://github.com/nitinsingh2006/antigravity-multi.git && cd antigravity-multi && bash setup.sh && ./run.sh
    ```
 
    **Windows (PowerShell)**
    ```powershell
-   git clone https://github.com/nitinsingh2006/antigravity.git; cd antigravity; .\setup.ps1; .\run.bat
+   git clone https://github.com/nitinsingh2006/antigravity-multi.git; cd antigravity-multi; .\setup.ps1; .\run.bat
    ```
 
 2. **Create Profiles:** Set **Total Profiles** (`1–50`) and click **Create / Sync Profiles**.
