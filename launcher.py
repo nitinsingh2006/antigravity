@@ -17,6 +17,9 @@ from core import (
     ProcessManager,
     Profile,
     ensure_profile_count,
+    hub_failure_details,
+    HUB_POLL_INTERVAL_SECONDS,
+    HUB_START_TIMEOUT_SECONDS,
     load_config,
     save_config,
     sync_all_profiles_history,
@@ -483,8 +486,15 @@ class MultiLauncherApp:
                     f"{profile.name} is already running as Desktop App. Stop it first to open Web Hub.",
                 )
                 return
-            url = self.pm.get_hub_url(profile) or f"http://localhost:{profile.hub_port}"
-            webbrowser.open(url)
+            url = self.pm.get_hub_url(profile)
+            if url:
+                webbrowser.open(url)
+            else:
+                messagebox.showerror(
+                    "Web Hub URL Unavailable",
+                    "The Web Hub is running, but it has not printed its tokenized URL yet. "
+                    "For safety, the launcher will not open an unauthenticated localhost URL.",
+                )
             return
         cfg = self.cfg
 
@@ -492,7 +502,13 @@ class MultiLauncherApp:
             if err is not None:
                 messagebox.showerror("Web Hub Failed", str(err))
             else:
-                self._wait_and_open_hub(profile, attempts=40)
+                widgets = self._row_widgets.get(profile.id)
+                if widgets:
+                    widgets["status"].configure(text="◌ Starting Web Hub...", fg=AMBER)
+                self._wait_and_open_hub(
+                    profile,
+                    attempts=int(HUB_START_TIMEOUT_SECONDS / HUB_POLL_INTERVAL_SECONDS),
+                )
             self._refresh_statuses()
 
         self._run_async(lambda: self.pm.launch_hub(cfg, profile), _done)
@@ -503,15 +519,23 @@ class MultiLauncherApp:
             webbrowser.open(url)
             return
         if not self.pm.is_running(profile.id):
-            log_path = profile.profile_dir(DEFAULT_PROFILES_ROOT) / "hub.log"
-            details = log_path.read_text(encoding="utf-8", errors="ignore").strip() if log_path.is_file() else ""
+            details = hub_failure_details(profile, DEFAULT_PROFILES_ROOT)
             messagebox.showerror("Web Hub Failed", details or "Web Hub exited unexpectedly.")
             self._refresh_statuses()
             return
         if attempts > 0:
-            self.win.after(250, lambda: self._wait_and_open_hub(profile, attempts - 1))
+            self.win.after(
+                int(HUB_POLL_INTERVAL_SECONDS * 1000),
+                lambda: self._wait_and_open_hub(profile, attempts - 1),
+            )
         else:
-            messagebox.showerror("Web Hub Timeout", f"Timed out waiting for {profile.name} Web Hub to start.")
+            details = hub_failure_details(profile, DEFAULT_PROFILES_ROOT)
+            messagebox.showerror(
+                "Web Hub Timeout",
+                f"Timed out waiting for {profile.name} Web Hub to start."
+                + (f"\n\nRedacted hub log:\n{details}" if details else ""),
+            )
+            self._refresh_statuses()
 
     def _reset_profile(self, profile: Profile) -> None:
         if self.pm.is_running(profile.id):

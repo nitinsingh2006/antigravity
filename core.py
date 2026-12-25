@@ -24,6 +24,8 @@ IS_MACOS = platform.system() == "Darwin"
 IS_LINUX = platform.system() == "Linux"
 
 DEFAULT_PROFILES_ROOT = Path.home() / ".antigravity-profiles"
+HUB_START_TIMEOUT_SECONDS = 90.0
+HUB_POLL_INTERVAL_SECONDS = 0.25
 
 
 def _binary_candidates() -> List[Path]:
@@ -888,6 +890,27 @@ def parse_hub_url(text: str) -> Optional[str]:
     return None
 
 
+def redact_sensitive_text(text: str) -> str:
+    """Remove localhost hub tokens and common credentials before showing logs."""
+    text = re.sub(r"(#t=)[A-Za-z0-9_-]+", r"\1[REDACTED]", text)
+    text = re.sub(
+        r"(?i)\b(token|access_token|refresh_token|authorization|password)\s*([=:])\s*[^\s\"']+",
+        r"\1\2[REDACTED]",
+        text,
+    )
+    return text
+
+
+def hub_failure_details(profile: Profile, root: Path = DEFAULT_PROFILES_ROOT, limit: int = 6000) -> str:
+    """Return a bounded, redacted tail of a profile's Web Hub log."""
+    log_path = profile.profile_dir(root) / "hub.log"
+    try:
+        contents = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return redact_sensitive_text(contents[-limit:]).strip()
+
+
 class ProcessManager:
     """Tracks running Antigravity processes per profile ID."""
 
@@ -990,6 +1013,9 @@ class ProcessManager:
         ensure_browser_shims(self.root, preferred_browser=cfg.preferred_browser)
         cmd = build_hub_command(cfg.agy_path, profile)
         env = build_isolated_env(profile, root=self.root)
+        # Some agy distributions are Python entry points. This makes their URL
+        # announcement visible promptly on Windows as well as POSIX platforms.
+        env.setdefault("PYTHONUNBUFFERED", "1")
         log_path = profile.profile_dir(self.root) / "hub.log"
         log_file = open(log_path, "w", encoding="utf-8")
         popen_kwargs: Dict[str, object] = {

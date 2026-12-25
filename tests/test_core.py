@@ -21,15 +21,38 @@ from core import (
     link_user_folders,
     list_shared_conversation_ids,
     load_config,
+    hub_failure_details,
+    HUB_START_TIMEOUT_SECONDS,
+    HUB_POLL_INTERVAL_SECONDS,
     merge_summary_db,
     parse_hub_url,
     save_config,
+    redact_sensitive_text,
     shared_dir,
     sync_all_profiles_history,
 )
 
 
 class TestCore(unittest.TestCase):
+    def test_hub_wait_budget_and_redacted_failure_log(self) -> None:
+        self.assertGreaterEqual(HUB_START_TIMEOUT_SECONDS, 90)
+        self.assertEqual(HUB_POLL_INTERVAL_SECONDS, 0.25)
+        self.assertIsNone(parse_hub_url("listening at http://localhost:4401/"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = Profile(id=1, name="Profile 1")
+            log = profile.profile_dir(root) / "hub.log"
+            log.parent.mkdir(parents=True)
+            log.write_text(
+                "Open http://localhost:4401/#t=secret-token\naccess_token=another-secret\nfailed\n",
+                encoding="utf-8",
+            )
+            details = hub_failure_details(profile, root)
+            self.assertIn("#t=[REDACTED]", details)
+            self.assertIn("access_token=[REDACTED]", details)
+            self.assertNotIn("secret-token", details)
+            self.assertEqual(redact_sensitive_text("password: abc"), "password:[REDACTED]")
     def test_ensure_profile_count_creates_isolated_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
