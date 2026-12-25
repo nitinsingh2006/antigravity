@@ -1,5 +1,6 @@
 """Unit tests for core profile isolation and config logic."""
 
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -87,7 +88,7 @@ class TestCore(unittest.TestCase):
             # Nested launch (PATH already contains shim_dir) must not recurse
             nested_env = build_isolated_env(
                 profile,
-                base_env={"HOME": "/home/real", "PATH": f"{expected_bin}:/usr/bin"},
+                base_env={"HOME": "/home/real", "PATH": f"{expected_bin}{os.pathsep}/usr/bin"},
                 root=root,
             )
             self.assertEqual(nested_env["AGY_ORIG_PATH"], "/usr/bin")
