@@ -235,6 +235,12 @@ else
   echo "  [missing] agy CLI (optional, for Web Hub via official Google installer)"
   MISSING_LABELS+=("agy CLI (official: $OFFICIAL_CLI_INSTALL_URL)")
   INSTALL_AGY=1
+  if ! command -v tar >/dev/null 2>&1; then
+    MISSING_PKGS+=("tar")
+  fi
+  if ! command -v gzip >/dev/null 2>&1; then
+    MISSING_PKGS+=("gzip")
+  fi
 fi
 
 echo ""
@@ -291,7 +297,7 @@ if [ "${#MISSING_PKGS[@]}" -gt 0 ]; then
   case "$PKG_MGR" in
     apt)
       $SUDO apt-get update -y || fail "apt-get update failed."
-      $SUDO apt-get install -y "${MISSING_PKGS[@]}" || fail "Failed to install packages with apt-get."
+      $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y "${MISSING_PKGS[@]}" || fail "Failed to install packages with apt-get."
       ;;
     dnf)
       $SUDO dnf install -y "${MISSING_PKGS[@]}" || fail "Failed to install packages with dnf."

@@ -75,8 +75,13 @@ function Test-AntigravityDesktop {
 
 function Test-AgyCli {
     if (Get-Command "agy" -ErrorAction SilentlyContinue) { return $true }
-    $localAgy = Join-Path $env:USERPROFILE ".local\bin\agy.exe"
-    return (Test-Path $localAgy)
+    $candidates = @()
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA "agy\bin\agy.exe") }
+    if ($env:USERPROFILE) { $candidates += (Join-Path $env:USERPROFILE ".local\bin\agy.exe") }
+    foreach ($p in $candidates) {
+        if (Test-Path $p) { return $true }
+    }
+    return $false
 }
 
 Write-Host "==> Antigravity Multi Installer (Windows)"
@@ -182,15 +187,23 @@ if ($WingetPkgs.Count -gt 0) {
     $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
 }
 
-# Install official agy CLI if missing
+# Install official agy CLI if missing (in an isolated child process so StrictMode/exit cannot abort us)
 if ($InstallAgy) {
     Write-Host "==> Installing official Google Antigravity CLI (agy) from $OfficialCliUrl..."
+    $tmpCli = Join-Path ([System.IO.Path]::GetTempPath()) "agy-cli-install.ps1"
     try {
-        $cliScript = Invoke-RestMethod -Uri $OfficialCliUrl
-        Invoke-Expression $cliScript
+        Invoke-WebRequest -Uri $OfficialCliUrl -OutFile $tmpCli -UseBasicParsing
+        $shellExe = if (Get-Command "pwsh" -ErrorAction SilentlyContinue) { "pwsh" } else { "powershell" }
+        & $shellExe -NoProfile -ExecutionPolicy Bypass -File $tmpCli
+        if ($LASTEXITCODE -ne 0) {
+            Fail "Official agy CLI installer exited with code $LASTEXITCODE. See $OfficialDesktopUrl."
+        }
     } catch {
         Fail "Official agy CLI installer failed: $($_.Exception.Message). See $OfficialDesktopUrl."
+    } finally {
+        if (Test-Path $tmpCli) { Remove-Item $tmpCli -Force -ErrorAction SilentlyContinue }
     }
+    $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
 }
 
 # Re-verify required tools
