@@ -3,6 +3,7 @@ set -euo pipefail
 
 # Official repository and Google Antigravity sources
 REPO_URL="https://github.com/nitinsingh2006/antigravity-multi.git"
+REPO_REF="${ANTIGRAVITY_MULTI_REF:-}"
 INSTALL_DIR="${ANTIGRAVITY_MULTI_DIR:-$HOME/.local/share/antigravity-multi}"
 OFFICIAL_DESKTOP_URL="https://antigravity.google/download"
 OFFICIAL_CLI_INSTALL_URL="https://antigravity.google/cli/install.sh"
@@ -198,7 +199,9 @@ if [ "$OS_NAME" = "Linux" ]; then
     MISSING_LABELS+=("dbus-user-session")
     case "$PKG_MGR" in
       apt) MISSING_PKGS+=("dbus-user-session") ;;
-      dnf|pacman|zypper) MISSING_PKGS+=("dbus") ;;
+      dnf) MISSING_PKGS+=("dbus-tools") ;;
+      pacman) MISSING_PKGS+=("dbus") ;;
+      zypper) MISSING_PKGS+=("dbus-1") ;;
     esac
   fi
 
@@ -341,7 +344,11 @@ if [ -d "$INSTALL_DIR/.git" ]; then
 elif [ -e "$INSTALL_DIR" ]; then
   fail "$INSTALL_DIR exists but is not a git repository. Move/remove it or set ANTIGRAVITY_MULTI_DIR to a different path."
 else
-  git clone "$REPO_URL" "$INSTALL_DIR" || fail "Failed to clone $REPO_URL."
+  if [ -n "$REPO_REF" ]; then
+    git clone --branch "$REPO_REF" --single-branch "$REPO_URL" "$INSTALL_DIR" || fail "Failed to clone $REPO_URL (branch $REPO_REF)."
+  else
+    git clone "$REPO_URL" "$INSTALL_DIR" || fail "Failed to clone $REPO_URL."
+  fi
 fi
 
 # Run setup.sh to create Desktop shortcut, icon, and run tests

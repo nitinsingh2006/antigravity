@@ -13,6 +13,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RepoUrl = "https://github.com/nitinsingh2006/antigravity-multi.git"
+$RepoRef = $env:ANTIGRAVITY_MULTI_REF
 $InstallDir = if ($env:ANTIGRAVITY_MULTI_DIR) { $env:ANTIGRAVITY_MULTI_DIR } else { Join-Path $env:LOCALAPPDATA "antigravity-multi" }
 $OfficialDesktopUrl = "https://antigravity.google/download"
 $OfficialCliUrl = "https://antigravity.google/cli/install.ps1"
@@ -245,7 +246,11 @@ if (Test-Path (Join-Path $InstallDir ".git")) {
 } elseif (Test-Path $InstallDir) {
     Fail "$InstallDir exists but is not a git repository. Remove it or set ANTIGRAVITY_MULTI_DIR."
 } else {
-    git clone $RepoUrl $InstallDir
+    if ($RepoRef) {
+        git clone --branch $RepoRef --single-branch $RepoUrl $InstallDir
+    } else {
+        git clone $RepoUrl $InstallDir
+    }
     if ($LASTEXITCODE -ne 0) { Fail "Failed to clone $RepoUrl." }
 }
 
