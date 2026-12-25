@@ -35,6 +35,14 @@ from core import (
 
 
 class TestCore(unittest.TestCase):
+    def test_windows_installer_requires_google_publisher_verification(self) -> None:
+        installer = (Path(__file__).resolve().parents[1] / "install.ps1").read_text(encoding="utf-8")
+        self.assertIn("Google.Antigravity", installer)
+        self.assertIn("Google.AntigravityCLI", installer)
+        self.assertIn("winget show --id $PackageId -e --source winget", installer)
+        self.assertIn("Publisher", installer)
+        self.assertIn("Refusing to install", installer)
+
     def test_hub_wait_budget_and_redacted_failure_log(self) -> None:
         self.assertGreaterEqual(HUB_START_TIMEOUT_SECONDS, 90)
         self.assertEqual(HUB_POLL_INTERVAL_SECONDS, 0.25)

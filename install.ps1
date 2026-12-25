@@ -85,6 +85,18 @@ function Test-AgyCli {
     return $false
 }
 
+function Confirm-GoogleWingetPackage([string]$PackageId) {
+    # Verify metadata before install: an ID alone is not a publisher identity.
+    $showOutput = & winget show --id $PackageId -e --source winget --accept-source-agreements 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        Fail "winget could not inspect $PackageId before install. Install it manually from $OfficialDesktopUrl. Details: $showOutput"
+    }
+    if ($showOutput -notmatch '(?im)^\s*Publisher\s*:\s*Google(?:\s|$)') {
+        Fail "Refusing to install $PackageId: winget publisher was not verified as Google. Details: $showOutput"
+    }
+    Write-Host "  [verified] $PackageId publisher is Google"
+}
+
 Write-Host "==> Antigravity Multi Installer (Windows)"
 Write-Host "==> Checking prerequisites (nothing already installed will be modified)..."
 
@@ -123,7 +135,9 @@ if (Test-Tkinter $PyCmd) {
 if (Test-AntigravityDesktop) {
     Write-Host "  [ok] Google Antigravity Desktop"
 } else {
-    Write-Host "  [info] Google Antigravity Desktop not detected (official page: $OfficialDesktopUrl)"
+    Write-Host "  [missing] Google Antigravity Desktop (via winget: Google.Antigravity)"
+    $MissingLabels += "Google Antigravity Desktop (via winget: Google.Antigravity; publisher will be verified)"
+    $WingetPkgs += "Google.Antigravity"
     $DesktopMissing = $true
 }
 
@@ -131,8 +145,9 @@ if (Test-AntigravityDesktop) {
 if (Test-AgyCli) {
     Write-Host "  [ok] agy CLI (Web Hub)"
 } else {
-    Write-Host "  [missing] agy CLI (optional, for Web Hub via official Google installer)"
-    $MissingLabels += "agy CLI (official: $OfficialCliUrl)"
+    Write-Host "  [missing] agy CLI (via winget: Google.AntigravityCLI)"
+    $MissingLabels += "agy CLI (via winget: Google.AntigravityCLI; publisher will be verified)"
+    $WingetPkgs += "Google.AntigravityCLI"
     $InstallAgy = $true
 }
 
@@ -178,32 +193,16 @@ if ($MissingLabels.Count -gt 0) {
 
 # Install missing system packages via winget
 foreach ($pkg in $WingetPkgs) {
+    if ($pkg -in @("Google.Antigravity", "Google.AntigravityCLI")) {
+        Confirm-GoogleWingetPackage $pkg
+    }
     Write-Host "==> Installing $pkg via winget..."
-    winget install --id $pkg -e --accept-source-agreements --accept-package-agreements
+    winget install --id $pkg -e --source winget --accept-source-agreements --accept-package-agreements
     if ($LASTEXITCODE -ne 0) {
         Fail "winget failed to install $pkg."
     }
 }
 if ($WingetPkgs.Count -gt 0) {
-    $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
-}
-
-# Install official agy CLI if missing (in an isolated child process so StrictMode/exit cannot abort us)
-if ($InstallAgy) {
-    Write-Host "==> Installing official Google Antigravity CLI (agy) from $OfficialCliUrl..."
-    $tmpCli = Join-Path ([System.IO.Path]::GetTempPath()) "agy-cli-install.ps1"
-    try {
-        Invoke-WebRequest -Uri $OfficialCliUrl -OutFile $tmpCli -UseBasicParsing
-        $shellExe = if (Get-Command "pwsh" -ErrorAction SilentlyContinue) { "pwsh" } else { "powershell" }
-        & $shellExe -NoProfile -ExecutionPolicy Bypass -File $tmpCli
-        if ($LASTEXITCODE -ne 0) {
-            Fail "Official agy CLI installer exited with code $LASTEXITCODE. See $OfficialDesktopUrl."
-        }
-    } catch {
-        Fail "Official agy CLI installer failed: $($_.Exception.Message). See $OfficialDesktopUrl."
-    } finally {
-        if (Test-Path $tmpCli) { Remove-Item $tmpCli -Force -ErrorAction SilentlyContinue }
-    }
     $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
 }
 
@@ -217,6 +216,12 @@ if (-not $PyCmd) {
 }
 if (-not (Test-Tkinter $PyCmd)) {
     Fail "Tkinter is missing. Reinstall Python with 'tcl/tk and IDLE' enabled, then re-run install.ps1."
+}
+if ($DesktopMissing -and -not (Test-AntigravityDesktop)) {
+    Fail "Google Antigravity Desktop was not detected after winget install. Restart PowerShell, then run install.ps1 again; otherwise use $OfficialDesktopUrl."
+}
+if ($InstallAgy -and -not (Test-AgyCli)) {
+    Fail "agy CLI was not detected after winget install. Restart PowerShell, then run install.ps1 again; otherwise use $OfficialDesktopUrl."
 }
 
 # Clone or safely update repository (idempotent)
