@@ -16,6 +16,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+import warnings
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -319,7 +320,13 @@ def link_user_folders(
         try:
             link_path.symlink_to(target)
         except OSError:
-            pass
+            if IS_WINDOWS and target.is_dir() and _create_windows_junction(link_path, target):
+                continue
+            warnings.warn(
+                f"Could not link {target.name} into this profile; Windows symlink/junction permission may be unavailable.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
 
     # Also provide a direct shortcut to the real home directory
     computer_link = prof_home / "RealHome"
@@ -327,7 +334,28 @@ def link_user_folders(
         try:
             computer_link.symlink_to(src_home)
         except OSError:
-            pass
+            if not (IS_WINDOWS and _create_windows_junction(computer_link, src_home)):
+                warnings.warn(
+                    "Could not create the profile RealHome link; enable Developer Mode or use an account allowed to create junctions.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+
+
+def _create_windows_junction(link_path: Path, target: Path) -> bool:
+    """Create a directory junction when ordinary Windows symlinks are denied."""
+    if not IS_WINDOWS or link_path.exists() or link_path.is_symlink() or not target.is_dir():
+        return False
+    try:
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link_path), str(target)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        return result.returncode == 0 and link_path.exists()
+    except OSError:
+        return False
 
 
 def shared_dir(root: Path = DEFAULT_PROFILES_ROOT) -> Path:
@@ -432,7 +460,15 @@ def ensure_shared_history(profile: Profile, root: Path = DEFAULT_PROFILES_ROOT) 
             local_path.symlink_to(shared_path)
         except OSError:
             # Windows without Developer Mode / admin rights may disallow symlinks
+            if IS_WINDOWS and _create_windows_junction(local_path, shared_path):
+                continue
             if not local_path.exists():
+                warnings.warn(
+                    f"Could not link shared history at {local_path}; using a copy that will not live-sync. "
+                    "Enable Developer Mode or permit junction creation.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
                 shutil.copytree(shared_path, local_path, dirs_exist_ok=True)
 
 

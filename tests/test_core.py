@@ -96,6 +96,16 @@ class TestCore(unittest.TestCase):
             worker.join(timeout=2)
             self.assertEqual(entered, ["second"])
 
+    def test_windows_shared_history_uses_junction_when_symlinks_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = Profile(id=1, name="Profile 1")
+            with mock.patch("core.IS_WINDOWS", True), \
+                 mock.patch.object(Path, "symlink_to", side_effect=OSError("denied")), \
+                 mock.patch("core._create_windows_junction", return_value=True) as junction:
+                ensure_shared_history(profile, root)
+            self.assertGreater(junction.call_count, 0)
+
     def test_windows_installer_requires_google_publisher_verification(self) -> None:
         installer = (Path(__file__).resolve().parents[1] / "install.ps1").read_text(encoding="utf-8")
         self.assertIn("Google.Antigravity", installer)
