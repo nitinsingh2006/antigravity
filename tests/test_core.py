@@ -84,6 +84,8 @@ class TestCore(unittest.TestCase):
         self.assertIn("winget show --id $PackageId -e --source winget", installer)
         self.assertIn("Publisher", installer)
         self.assertIn("Refusing to install", installer)
+        self.assertIn("function Write-SelfCheck", installer)
+        self.assertIn("Start-Process -FilePath (Join-Path $InstallDir \"run.bat\")", installer)
 
     def test_posix_installer_has_official_desktop_and_sandbox_paths(self) -> None:
         installer = (Path(__file__).resolve().parents[1] / "install.sh").read_text(encoding="utf-8")

@@ -67,11 +67,34 @@ function Test-Tkinter([string]$PyCmd) {
 function Test-AntigravityDesktop {
     $candidates = @()
     if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA "Programs\Antigravity\Antigravity.exe") }
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA "Google\Antigravity\Antigravity.exe") }
     if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles "Antigravity\Antigravity.exe") }
+    if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles "Google\Antigravity\Antigravity.exe") }
     foreach ($p in $candidates) {
         if (Test-Path $p) { return $true }
     }
     return [bool](Get-Command "Antigravity.exe" -ErrorAction SilentlyContinue)
+}
+
+function Write-SelfCheck {
+    $results = @(
+        @{ Name = "Antigravity Desktop"; Ok = (Test-AntigravityDesktop) },
+        @{ Name = "agy CLI"; Ok = (Test-AgyCli) },
+        @{ Name = "Python 3.9+"; Ok = [bool](Find-RealPython) },
+        @{ Name = "Tkinter"; Ok = (Test-Tkinter (Find-RealPython)) },
+        @{ Name = "Desktop shortcut"; Ok = (Test-Path (Join-Path ([Environment]::GetFolderPath("Desktop")) "Antigravity Multi.lnk")) }
+    )
+    Write-Host "==> Self-check"
+    $failed = $false
+    foreach ($result in $results) {
+        if ($result.Ok) {
+            Write-Host "  PASS  $($result.Name)" -ForegroundColor Green
+        } else {
+            Write-Host "  FAIL  $($result.Name)" -ForegroundColor Red
+            $failed = $true
+        }
+    }
+    if ($failed) { Fail "Self-check failed. Fix the FAIL line above, then re-run this command." }
 }
 
 function Test-AgyCli {
@@ -269,23 +292,13 @@ try {
     Pop-Location
 }
 
-if ($DesktopMissing) {
-    Write-Host ""
-    Write-Host "Note: Google Antigravity Desktop app was not detected." -ForegroundColor Yellow
-    Write-Host "Official download page: $OfficialDesktopUrl"
-    if (-not $NoWait -and -not $Yes) {
-        if (Prompt-YN "Open the official Google Antigravity download page now?") {
-            Start-Process $OfficialDesktopUrl
-            Read-Host "Press Enter after installing (or to skip waiting)" | Out-Null
-            if (Test-AntigravityDesktop) {
-                Write-Host "  [ok] Google Antigravity Desktop detected!" -ForegroundColor Green
-            } else {
-                Write-Host "  [info] Not detected yet — you can install it anytime from $OfficialDesktopUrl."
-            }
-        }
-    }
-}
+Write-SelfCheck
 
 Write-Host ""
 Write-Host "All set! Double-click 'Antigravity Multi' on your Desktop or run:" -ForegroundColor Green
 Write-Host "  $InstallDir\run.bat"
+try {
+    Start-Process -FilePath (Join-Path $InstallDir "run.bat") -WorkingDirectory $InstallDir
+} catch {
+    Fail "Installation passed but the launcher could not be opened: $($_.Exception.Message). Run $InstallDir\run.bat to see the error."
+}
