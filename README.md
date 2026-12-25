@@ -62,10 +62,10 @@
 - **Optional Shared Chat History & Projects** — Toggleable sync across profiles for `conversations/`, `brain/`, `annotations/`, `config/projects/`, and `conversation_summaries.db` (plus separate Desktop vs. Web Hub proto caches). Logins stay strictly isolated.
 - **↻ Refresh History** — Syncs stopped profiles and live-loads shared conversations into running Desktop profiles on Linux.
 - **1–50 Profiles + Custom Labels** — Create up to 50 profiles with editable reminder labels and clean `● Running` / `○ Stopped` indicators.
-- **Safe Lifecycle Controls** — **Launch All** (warns when launching more than 4 at once), **Stop**, **Stop All**, exit confirmation when profiles are still running, stale Chromium lock cleanup, and safe **Reset** (clears only that profile's login/session while keeping shared history and real user folders untouched).
+- **Safe Lifecycle Controls** — **Launch All** (warns when launching more than 4 at once), **Stop**, **Stop All**, exit confirmation when profiles are still running, stale Chromium lock cleanup, free-port selection for Web Hub, and safe **Reset** (clears only that profile's login/session while keeping shared history and real user folders untouched).
 - **Real Folder Access** — Exposes your existing `Desktop`, `Documents`, `Downloads`, `Projects`, etc. (plus a `RealHome` shortcut) inside each isolated `HOME`.
 - **Auto-Detection & Desktop Shortcuts** — Automatically locates the Antigravity executable (with a one-time file picker fallback) and creates matching Desktop shortcuts/icons on Linux, macOS, and Windows.
-- **Zero External Dependencies** — Pure Python 3.9+ standard library (`tkinter`).
+- **Zero External Dependencies** — Pure Python 3.9+ standard library (`tkinter`). Desktop/Web Hub themselves are separate Google products.
 
 ---
 
@@ -93,7 +93,25 @@
 - **RAM Usage:** Each full Desktop window uses significant memory. Create as many profiles as you need, and keep only a few running at once (or use **Web Hub** for lighter sessions).
 - **Custom Login Browser (Linux):** Login links open in your system default browser. To force a specific browser (e.g., Firefox), set `"preferred_browser": "firefox"` in `~/.antigravity-profiles/config.json`.
 - **Local Storage Only:** Everything is stored locally in `~/.antigravity-profiles/` — no external servers or cloud sync.
-- **Platform Testing Status:** Tested on Linux (Ubuntu). Installer passed in CI on **Ubuntu, Fedora, Arch, openSUSE, macOS, and Windows**; app launch and login on **Windows/macOS remain untested on real devices** — reports and PRs are welcome.
+- **Platform testing status:** Automated unit tests cover profile isolation, config recovery, token redaction, busy-port selection, and Windows process-tree command construction. The launcher still needs real-device validation for Google login, credential stores, and application launch on Windows and macOS.
+
+## Manual smoke tests
+
+### Windows (5 steps)
+
+1. In Windows PowerShell, run `install.ps1`; if Desktop or CLI is missing, confirm that `winget show` reports a Google publisher before accepting installation.
+2. Launch the Desktop shortcut, create two profiles, and launch both Desktop windows.
+3. Sign into different test accounts; close and reopen both windows to confirm the sessions remain isolated.
+4. Stop a profile, launch its Web Hub, and confirm it opens only the tokenized URL (not a blank `localhost` page); inspect the profile `hub.log` for redacted diagnostics if it fails.
+5. Close the launcher with running profiles, choose Stop All, and confirm no Antigravity/agy child process remains in Task Manager.
+
+### macOS (5 steps)
+
+1. Run `bash install.sh`, then open `~/Applications/Antigravity Multi.app`; approve Gatekeeper only after confirming the locally cloned source.
+2. Create two profiles and launch both Desktop windows on the installed architecture (Apple Silicon or Intel).
+3. Sign into two test accounts and restart them; verify the Keychain/browser flow does not mix sessions.
+4. Stop one profile and open Web Hub; confirm it opens the tokenized localhost URL and failure logs contain no token or email.
+5. Stop All, reopen the launcher, and confirm profiles, shared-history preference, and the Desktop shortcut still work.
 
 ## Contributing
 
