@@ -10,20 +10,25 @@ if (-not (Test-Path (Join-Path $ScriptDir "launcher.py")) -or -not (Test-Path (J
 
 Write-Host "==> Checking Python and Tkinter..."
 $PythonCmd = $null
+$PythonArgs = @()
 foreach ($candidate in @("python", "py")) {
-    if (Get-Command $candidate -ErrorAction SilentlyContinue) {
-        $PythonCmd = $candidate
-        break
+    if (-not (Get-Command $candidate -ErrorAction SilentlyContinue)) { continue }
+    if ($candidate -eq "py") {
+        & py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)" 2>$null
+        if ($LASTEXITCODE -eq 0) { $PythonCmd = "py"; $PythonArgs = @("-3"); break }
+    } else {
+        & python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)" 2>$null
+        if ($LASTEXITCODE -eq 0) { $PythonCmd = "python"; break }
     }
 }
 if (-not $PythonCmd) {
-    Write-Host "Error: Python 3.9+ not found. Install it from https://www.python.org/downloads/ and re-run setup.ps1." -ForegroundColor Red
+    Write-Host "Error: Python 3.9+ not found. Fix: install Python with tcl/tk and IDLE, then re-run setup.ps1." -ForegroundColor Red
     exit 1
 }
 
-& $PythonCmd -c "import tkinter" 2>$null
+& $PythonCmd @PythonArgs -c "import tkinter" 2>$null
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "Error: Tkinter is missing. Reinstall Python with 'tcl/tk and IDLE' enabled." -ForegroundColor Red
+    Write-Host "Error: Tkinter is missing. Fix: reinstall Python with 'tcl/tk and IDLE' enabled, then re-run setup.ps1." -ForegroundColor Red
     exit 1
 }
 
@@ -44,7 +49,7 @@ $Shortcut.Save()
 Write-Host "==> Running unit tests..."
 Push-Location $ScriptDir
 try {
-    & $PythonCmd -m unittest discover -s tests
+    & $PythonCmd @PythonArgs -m unittest discover -s tests
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Error: Unit tests failed." -ForegroundColor Red
         exit $LASTEXITCODE

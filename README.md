@@ -20,19 +20,21 @@
 
 ## 3-Step Quick Start
 
-1. **One-Command Install** (works even without Git — checks dependencies, lists anything missing, asks **Y/N** before installing, clones/updates the repo, and creates your Desktop icon):
+1. **One-Command Install** (works even without Git — installs missing dependencies and the official Antigravity app plus `agy`, clones or updates this launcher, creates a Desktop icon, runs a self-check, and opens the launcher):
 
    > Inspect the scripts first: [install.sh](https://github.com/nitinsingh2006/antigravity-multi/blob/main/install.sh) (Linux/macOS) · [install.ps1](https://github.com/nitinsingh2006/antigravity-multi/blob/main/install.ps1) (Windows)
 
    **Linux / macOS**
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/nitinsingh2006/antigravity-multi/main/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/nitinsingh2006/antigravity-multi/main/install.sh | bash -s -- -y
    ```
 
-   **Windows (PowerShell)**
+   **Windows (PowerShell 5.1+)**
    ```powershell
-   irm https://raw.githubusercontent.com/nitinsingh2006/antigravity-multi/main/install.ps1 | iex
+   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/nitinsingh2006/antigravity-multi/main/install.ps1))) -Yes
    ```
+
+   `-y` / `-Yes` skips installer confirmation prompts. Your package manager may still ask for the computer's admin password; Google sign-in happens when the launcher first opens.
 
    <details>
    <summary>Or clone manually (without the installer)</summary>
@@ -71,7 +73,7 @@
 
 ## Requirements
 
-- **Google Antigravity** installed on your system (plus **`agy` CLI** if you use **Web Hub** mode)
+- **Google Antigravity Desktop** and the official **`agy` CLI** (installed by the one-command installer)
 - **Python 3.9+** with **Tkinter**
   - Ubuntu/Debian: `sudo apt install python3-tk dbus-user-session gnome-keyring`
   - Fedora: `sudo dnf install python3-tkinter`
@@ -99,7 +101,7 @@
 
 ### Windows (5 steps)
 
-1. In Windows PowerShell, run `install.ps1`; if Desktop or CLI is missing, confirm that `winget show` reports a Google publisher before accepting installation.
+1. In Windows PowerShell, run `install.ps1`; the installer checks that winget reports Google as publisher before silently installing Desktop or CLI.
 2. Launch the Desktop shortcut, create two profiles, and launch both Desktop windows.
 3. Sign into different test accounts; close and reopen both windows to confirm the sessions remain isolated.
 4. Stop a profile, launch its Web Hub, and confirm it opens only the tokenized URL (not a blank `localhost` page); inspect the profile `hub.log` for redacted diagnostics if it fails.

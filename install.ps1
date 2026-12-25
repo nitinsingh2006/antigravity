@@ -7,7 +7,8 @@
 param(
     [switch]$Yes,
     [switch]$DryRun,
-    [switch]$NoWait
+    [switch]$NoWait,
+    [switch]$NoLaunch
 )
 
 $ErrorActionPreference = "Stop"
@@ -220,9 +221,9 @@ foreach ($pkg in $WingetPkgs) {
         Confirm-GoogleWingetPackage $pkg
     }
     Write-Host "==> Installing $pkg via winget..."
-    winget install --id $pkg -e --source winget --accept-source-agreements --accept-package-agreements
+    winget install --id $pkg -e --source winget --silent --disable-interactivity --accept-source-agreements --accept-package-agreements
     if ($LASTEXITCODE -ne 0) {
-        Fail "winget failed to install $pkg."
+        Fail "winget failed to install $pkg. Fix: check App Installer, network access, and package agreements, then re-run install.ps1."
     }
 }
 if ($WingetPkgs.Count -gt 0) {
@@ -297,8 +298,12 @@ Write-SelfCheck
 Write-Host ""
 Write-Host "All set! Double-click 'Antigravity Multi' on your Desktop or run:" -ForegroundColor Green
 Write-Host "  $InstallDir\run.bat"
-try {
-    Start-Process -FilePath (Join-Path $InstallDir "run.bat") -WorkingDirectory $InstallDir
-} catch {
-    Fail "Installation passed but the launcher could not be opened: $($_.Exception.Message). Run $InstallDir\run.bat to see the error."
+if ($NoLaunch) {
+    Write-Host "Launcher not auto-opened: -NoLaunch was requested."
+} else {
+    try {
+        Start-Process -FilePath (Join-Path $InstallDir "run.bat") -WorkingDirectory $InstallDir
+    } catch {
+        Fail "Launcher could not be opened: $($_.Exception.Message). Fix: run $InstallDir\run.bat to see the error."
+    }
 }

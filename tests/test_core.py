@@ -8,6 +8,7 @@ import tempfile
 import time
 import threading
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -25,6 +26,7 @@ from core import (
     ensure_browser_shims,
     ensure_profile_count,
     ensure_shared_history,
+    _create_windows_junction,
     link_user_folders,
     list_shared_conversation_ids,
     load_config,
@@ -96,6 +98,41 @@ class TestCore(unittest.TestCase):
             worker.join(timeout=2)
             self.assertEqual(entered, ["second"])
 
+    def test_shared_history_lock_serializes_separate_processes(self) -> None:
+        child_code = """
+from pathlib import Path
+from core import history_sync_lock
+import sys
+root = Path(sys.argv[1])
+timeout = float(sys.argv[2])
+try:
+    with history_sync_lock(root, timeout_seconds=timeout):
+        print("ACQUIRED")
+except TimeoutError:
+    print("BUSY")
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with history_sync_lock(root):
+                busy = subprocess.run(
+                    [sys.executable, "-c", child_code, str(root), "0.2"],
+                    cwd=Path(__file__).resolve().parents[1],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=True,
+                )
+                self.assertIn("BUSY", busy.stdout)
+            available = subprocess.run(
+                [sys.executable, "-c", child_code, str(root), "2"],
+                cwd=Path(__file__).resolve().parents[1],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=True,
+            )
+            self.assertIn("ACQUIRED", available.stdout)
+
     def test_windows_shared_history_uses_junction_when_symlinks_fail(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -105,6 +142,39 @@ class TestCore(unittest.TestCase):
                  mock.patch("core._create_windows_junction", return_value=True) as junction:
                 ensure_shared_history(profile, root)
             self.assertGreater(junction.call_count, 0)
+
+    def test_windows_shared_history_warns_when_junction_and_symlink_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = Profile(id=1, name="Profile 1")
+            with mock.patch("core.IS_WINDOWS", True), \
+                 mock.patch.object(Path, "symlink_to", side_effect=OSError("denied")), \
+                 mock.patch("core._create_windows_junction", return_value=False), \
+                 warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                ensure_shared_history(profile, root)
+            self.assertTrue(caught)
+            self.assertTrue(any("will not live-sync" in str(item.message) for item in caught))
+            local = profile.home_dir(root) / ".gemini" / "antigravity" / "conversations"
+            shared = shared_dir(root) / "antigravity" / "conversations"
+            self.assertTrue(local.is_dir())
+            self.assertTrue(shared.is_dir())
+
+    @unittest.skipUnless(os.name == "nt", "native junction smoke test requires Windows")
+    def test_windows_shared_history_junction_rerun_preserves_shared_data(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = Profile(id=1, name="Profile 1")
+            shared = shared_dir(root) / "antigravity" / "conversations"
+            local = profile.home_dir(root) / ".gemini" / "antigravity" / "conversations"
+            shared.mkdir(parents=True)
+            (shared / "chat.db").write_text("preserve", encoding="utf-8")
+            local.parent.mkdir(parents=True)
+            with mock.patch("core.IS_WINDOWS", True):
+                self.assertTrue(_create_windows_junction(local, shared))
+                ensure_shared_history(profile, root)
+                ensure_shared_history(profile, root)
+            self.assertEqual((shared / "chat.db").read_text(encoding="utf-8"), "preserve")
 
     def test_windows_installer_requires_google_publisher_verification(self) -> None:
         installer = (Path(__file__).resolve().parents[1] / "install.ps1").read_text(encoding="utf-8")
@@ -123,7 +193,10 @@ class TestCore(unittest.TestCase):
         self.assertIn("repair_linux_sandbox", installer)
         self.assertIn("chmod 4755", installer)
         self.assertIn("==> Self-check", installer)
-        self.assertIn("Google provides no documented unattended Desktop installer", installer)
+        self.assertIn("DESKTOP_METHOD=\"appimage\"", installer)
+        self.assertIn("DESKTOP_METHOD=\"dmg\"", installer)
+        self.assertIn("Official Google AppImage download failed", installer)
+        self.assertIn("Official Google DMG download failed", installer)
 
     def test_hub_wait_budget_and_redacted_failure_log(self) -> None:
         self.assertGreaterEqual(HUB_START_TIMEOUT_SECONDS, 90)
@@ -326,11 +399,87 @@ class TestCore(unittest.TestCase):
                 parse_hub_url("  Open in your browser:  http://localhost:4402/#t=abc123XYZ\n"),
                 "http://localhost:4402/#t=abc123XYZ",
             )
-
             cfg = LauncherConfig(binary_path="/opt/antigravity", agy_path="/usr/local/bin/agy", profiles=[profile])
             save_config(cfg, root)
             loaded = load_config(root)
             self.assertEqual(loaded.profiles[0].email_label, "a@b.com")
+
+    def test_macos_and_windows_desktop_commands_keep_sandbox_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Profile(id=1, name="Profile 1")
+            for is_windows in (False, True):
+                with self.subTest(platform="Windows" if is_windows else "macOS"), \
+                     mock.patch("core.IS_LINUX", False), \
+                     mock.patch("core.IS_WINDOWS", is_windows):
+                    command = build_desktop_command(
+                        "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+                        profile,
+                        root=Path(tmp),
+                        use_dbus_session=False,
+                    )
+                self.assertEqual(command[0], "/Applications/Antigravity.app/Contents/MacOS/Antigravity")
+                self.assertIn("--new-window", command)
+                self.assertTrue(any(arg.startswith("--user-data-dir=") for arg in command))
+                self.assertNotIn("--no-sandbox", command)
+
+    def test_merge_summary_db_uses_sqlite_backup_for_new_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "source.db"
+            dst = root / "destination.db"
+            src_con = sqlite3.connect(str(src))
+            src_con.execute("PRAGMA journal_mode=WAL")
+            src_con.execute(
+                "CREATE TABLE conversation_summaries ("
+                "conversation_id TEXT PRIMARY KEY, title TEXT, last_modified_time TEXT)"
+            )
+            src_con.execute(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?)",
+                ("wal-row", "WAL title", "2026-12-25 00:00:00"),
+            )
+            src_con.commit()
+            self.assertTrue(Path(str(src) + "-wal").exists())
+
+            merge_summary_db(src, dst)
+            result = sqlite3.connect(str(dst))
+            row = result.execute(
+                "SELECT title FROM conversation_summaries WHERE conversation_id='wal-row'"
+            ).fetchone()
+            result.close()
+            src_con.close()
+            self.assertEqual(row, ("WAL title",))
+
+    def test_merge_summary_db_surfaces_sqlite_busy_instead_of_silent_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "source.db"
+            dst = root / "destination.db"
+
+            def init_db(path: Path, title: str) -> None:
+                con = sqlite3.connect(str(path))
+                con.execute(
+                    "CREATE TABLE conversation_summaries ("
+                    "conversation_id TEXT PRIMARY KEY, title TEXT, last_modified_time TEXT)"
+                )
+                con.execute(
+                    "INSERT INTO conversation_summaries VALUES ('c1', ?, '2026-12-25 00:00:00')",
+                    (title,),
+                )
+                con.commit()
+                con.close()
+
+            init_db(src, "source")
+            init_db(dst, "destination")
+            blocker = sqlite3.connect(str(dst))
+            blocker.execute("BEGIN EXCLUSIVE")
+            blocker.execute("UPDATE conversation_summaries SET title='locked'")
+            try:
+                with mock.patch("core.SQLITE_BUSY_TIMEOUT_SECONDS", 0.02):
+                    with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                        merge_summary_db(src, dst)
+            finally:
+                blocker.rollback()
+                blocker.close()
 
     def test_shared_history_symlinks_and_reset_preserves_shared(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

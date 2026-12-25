@@ -12,16 +12,19 @@ OFFICIAL_BREW_INSTALL_URL="https://raw.githubusercontent.com/Homebrew/install/HE
 ASSUME_YES=0
 DRY_RUN=0
 NO_WAIT=0
+NO_LAUNCH=0
 for arg in "$@"; do
   case "$arg" in
     -y|--yes) ASSUME_YES=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --no-wait) NO_WAIT=1 ;;
+    --no-launch) NO_LAUNCH=1 ;;
     -h|--help)
-      echo "Usage: bash install.sh [-y|--yes] [--dry-run] [--no-wait]"
+      echo "Usage: bash install.sh [-y|--yes] [--dry-run] [--no-wait] [--no-launch]"
       echo "  -y, --yes   Auto-confirm installing missing dependencies"
       echo "  --dry-run   Check dependencies and print the plan without changing anything"
       echo "  --no-wait   Do not wait for manual Google Antigravity Desktop download"
+      echo "  --no-launch Do not open the launcher after setup (for CI only)"
       exit 0
       ;;
     *)
@@ -40,6 +43,9 @@ fail() {
 OS_NAME="$(uname -s)"
 if [ "$OS_NAME" != "Linux" ] && [ "$OS_NAME" != "Darwin" ]; then
   fail "Unsupported OS '$OS_NAME'. This script supports Linux and macOS; use install.ps1 on Windows."
+fi
+if [ "$OS_NAME" = "Linux" ]; then
+  export PATH="$HOME/.local/bin:$PATH"
 fi
 
 prompt_yn() {
@@ -91,12 +97,62 @@ has_antigravity_desktop() {
     return 1
   fi
   [ -x "$HOME/Downloads/Antigravity/Antigravity-x64/antigravity" ] && return 0
+  [ -x "$HOME/.local/bin/antigravity-app" ] && return 0
+  [ -x "$HOME/.local/opt/antigravity/Antigravity.AppImage" ] && return 0
   [ -x "/opt/antigravity/antigravity" ] && return 0
   [ -x "/usr/bin/antigravity" ] && return 0
   [ -x "/usr/local/bin/antigravity" ] && return 0
   command -v antigravity >/dev/null 2>&1 && return 0
   command -v antigravity-app >/dev/null 2>&1 && return 0
   return 1
+}
+
+resolve_official_desktop_download() {
+  local os_tag="$1" arch_tag="$2" filename="$3" page_file result
+  page_file="$(mktemp "${TMPDIR:-/tmp}/antigravity-download-page.XXXXXX")" || return 1
+  if ! curl -fsSL --retry 2 "$OFFICIAL_DESKTOP_URL" -o "$page_file"; then
+    rm -f "$page_file"
+    return 1
+  fi
+  python3 - "$page_file" "$os_tag" "$arch_tag" "$filename" <<'PY'
+import sys
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+page_file, os_tag, arch_tag, filename = sys.argv[1:]
+
+class Links(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.hrefs = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() == "a":
+            for key, value in attrs:
+                if key.lower() == "href" and value:
+                    self.hrefs.append(value)
+
+links = Links()
+links.feed(Path(page_file).read_text(encoding="utf-8", errors="replace"))
+for href in links.hrefs:
+    parsed = urlparse(href)
+    if parsed.scheme != "https" or parsed.netloc.lower() != "storage.googleapis.com":
+        continue
+    path = unquote(parsed.path)
+    if "/antigravity-public/antigravity-hub/" not in path:
+        continue
+    if f"/{os_tag}/" not in path or f"/{arch_tag}/" not in path:
+        continue
+    if path.rsplit("/", 1)[-1].lower() == filename.lower():
+        print(href)
+        break
+else:
+    raise SystemExit(1)
+PY
+  result=$?
+  rm -f "$page_file"
+  return "$result"
 }
 
 has_agy_cli() {
@@ -143,9 +199,8 @@ MISSING_LABELS=()
 MISSING_PKGS=()
 INSTALL_BREW=0
 INSTALL_AGY=0
-DESKTOP_MISSING=0
 INSTALL_DESKTOP=0
-MANUAL_DESKTOP_REQUIRED=0
+DESKTOP_METHOD=""
 
 # 0. macOS Homebrew (only needed if another brew-managed dependency is missing)
 NEED_BREW_FOR_DEPS=0
@@ -235,11 +290,19 @@ else
   if [ "$OS_NAME" = "Linux" ] && [ "$PKG_MGR" = "apt" ]; then
     MISSING_LABELS+=("Google Antigravity Desktop (official Google APT repository)")
     INSTALL_DESKTOP=1
+    DESKTOP_METHOD="apt"
     command -v gpg >/dev/null 2>&1 || MISSING_PKGS+=("gpg")
+  elif [ "$OS_NAME" = "Linux" ]; then
+    MISSING_LABELS+=("Google Antigravity Desktop (official Google AppImage)")
+    INSTALL_DESKTOP=1
+    DESKTOP_METHOD="appimage"
+  elif [ "$OS_NAME" = "Darwin" ]; then
+    MISSING_LABELS+=("Google Antigravity Desktop (official Google DMG)")
+    INSTALL_DESKTOP=1
+    DESKTOP_METHOD="dmg"
   else
-    MANUAL_DESKTOP_REQUIRED=1
+    fail "Google Antigravity Desktop auto-install is unavailable on $OS_NAME. Fix: install it from $OFFICIAL_DESKTOP_URL and re-run."
   fi
-  DESKTOP_MISSING=1
 fi
 
 # 6. Official Google Antigravity CLI (agy) — optional for Web Hub mode
@@ -337,26 +400,79 @@ if [ "$INSTALL_AGY" -eq 1 ]; then
   curl -fsSL "$OFFICIAL_CLI_INSTALL_URL" | bash || fail "Official agy CLI installer failed. See $OFFICIAL_DESKTOP_URL."
 fi
 
-# The official unattended Desktop installation is currently documented only for
-# Debian/Ubuntu via Google's signed APT repository. Do not pretend an AppImage
-# or macOS DMG was installed when no supported unattended command exists.
 if [ "$INSTALL_DESKTOP" -eq 1 ]; then
   command -v curl >/dev/null 2>&1 || fail "curl is required to install Google Antigravity Desktop. Install curl, then re-run."
-  echo "==> Installing Google Antigravity Desktop from Google's signed APT repository..."
-  $SUDO install -d -m 755 /etc/apt/keyrings || fail "Could not create APT keyring directory. Check sudo permissions."
-  curl -fsSL https://us-central1-apt.pkg.dev/doc/repo-signing-key.gpg | \
-    $SUDO gpg --dearmor --yes -o /etc/apt/keyrings/antigravity-repo-key.gpg || \
-    fail "Could not install Google's APT signing key. Check network/proxy and re-run."
-  echo "deb [signed-by=/etc/apt/keyrings/antigravity-repo-key.gpg] https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev/ antigravity-app-debian main" | \
-    $SUDO tee /etc/apt/sources.list.d/antigravity-app.list >/dev/null || \
-    fail "Could not configure the Google Antigravity APT repository. Check sudo permissions."
-  $SUDO apt-get update -y || fail "Could not refresh the Google Antigravity APT repository. Check network/proxy and re-run."
-  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y antigravity-app || \
-    fail "Google Antigravity Desktop installation failed. Run 'sudo apt install antigravity-app' after fixing the APT error."
-fi
-
-if [ "$MANUAL_DESKTOP_REQUIRED" -eq 1 ]; then
-  fail "Google provides no documented unattended Desktop installer for $OS_NAME/$PKG_MGR. Download the official installer from $OFFICIAL_DESKTOP_URL, install it, then re-run this command."
+  if [ "$DESKTOP_METHOD" = "apt" ]; then
+    echo "==> Installing Google Antigravity Desktop from Google's signed APT repository..."
+    $SUDO install -d -m 755 /etc/apt/keyrings || fail "APT keyring setup failed. Fix: grant sudo access and re-run."
+    curl -fsSL https://us-central1-apt.pkg.dev/doc/repo-signing-key.gpg | \
+      $SUDO gpg --dearmor --yes -o /etc/apt/keyrings/antigravity-repo-key.gpg || \
+      fail "Google APT signing-key setup failed. Fix: check network access and sudo permissions, then re-run."
+    echo "deb [signed-by=/etc/apt/keyrings/antigravity-repo-key.gpg] https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev/ antigravity-app-debian main" | \
+      $SUDO tee /etc/apt/sources.list.d/antigravity-app.list >/dev/null || \
+      fail "Google APT repository setup failed. Fix: check sudo permissions and re-run."
+    $SUDO apt-get update -y || fail "Google APT metadata refresh failed. Fix: check network/proxy access and re-run."
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y antigravity-app || \
+      fail "Google Antigravity Desktop APT install failed. Fix: run 'sudo apt install antigravity-app' after resolving the APT error."
+  elif [ "$DESKTOP_METHOD" = "appimage" ]; then
+    local_arch="$(uname -m)"
+    case "$local_arch" in
+      x86_64|amd64) arch_tag="linux-x64" ;;
+      aarch64|arm64) arch_tag="linux-arm" ;;
+      *) fail "Google Antigravity AppImage has no supported build for Linux/$local_arch. Fix: install the official app manually from $OFFICIAL_DESKTOP_URL." ;;
+    esac
+    echo "==> Resolving the current official Google Antigravity AppImage..."
+    desktop_url="$(resolve_official_desktop_download linux "$arch_tag" Antigravity.AppImage)" || \
+      fail "Could not find the official Google AppImage for $local_arch. Fix: check $OFFICIAL_DESKTOP_URL and retry."
+    app_dir="$HOME/.local/opt/antigravity"
+    app_image="$app_dir/Antigravity.AppImage"
+    app_link="$HOME/.local/bin/antigravity-app"
+    mkdir -p "$app_dir" "$HOME/.local/bin"
+    if [ -e "$app_link" ] && [ ! -L "$app_link" ]; then
+      fail "$app_link is an existing non-symlink. Fix: move it aside, then re-run this command."
+    fi
+    download_file="$(mktemp "${TMPDIR:-/tmp}/antigravity-appimage.XXXXXX")" || fail "Could not create a temporary AppImage file. Fix: free temporary disk space and retry."
+    curl -fsSL --retry 2 "$desktop_url" -o "$download_file" || { rm -f "$download_file"; fail "Official Google AppImage download failed. Fix: check network access and retry."; }
+    chmod 755 "$download_file" && mv -f "$download_file" "$app_image" || fail "Google AppImage installation failed. Fix: check write permissions for $app_dir and retry."
+    ln -sfn "$app_image" "$app_link" || fail "Could not add antigravity-app to PATH. Fix: check write permissions for $HOME/.local/bin and retry."
+  elif [ "$DESKTOP_METHOD" = "dmg" ]; then
+    case "$(uname -m)" in
+      arm64|aarch64) arch_tag="darwin-arm" ;;
+      x86_64) arch_tag="darwin-x64" ;;
+      *) fail "Google Antigravity Desktop has no supported DMG for $(uname -m). Fix: install it from $OFFICIAL_DESKTOP_URL." ;;
+    esac
+    echo "==> Resolving the current official Google Antigravity DMG..."
+    desktop_url="$(resolve_official_desktop_download macos "$arch_tag" Antigravity.dmg)" || \
+      fail "Could not find the official Google DMG for $(uname -m). Fix: check $OFFICIAL_DESKTOP_URL and retry."
+    download_file="$(mktemp "${TMPDIR:-/tmp}/antigravity-dmg.XXXXXX")" || fail "Could not create a temporary DMG file. Fix: free temporary disk space and retry."
+    curl -fsSL --retry 2 "$desktop_url" -o "$download_file" || { rm -f "$download_file"; fail "Official Google DMG download failed. Fix: check network access and retry."; }
+    mount_plist="$(hdiutil attach -nobrowse -noverify -noautoopen -plist "$download_file")" || { rm -f "$download_file"; fail "Google DMG mount failed. Fix: verify the download and retry."; }
+    mount_point="$(printf '%s' "$mount_plist" | python3 -c 'import plistlib,sys; p=plistlib.loads(sys.stdin.buffer.read()); print(next(e["mount-point"] for e in p.get("system-entities", []) if "mount-point" in e))')" || {
+      rm -f "$download_file"
+      fail "Could not locate the mounted Google DMG. Fix: eject it in Finder, check disk space, then retry."
+    }
+    app_source="$mount_point/Antigravity.app"
+    if [ ! -d "$app_source" ]; then
+      for candidate in "$mount_point"/*.app; do
+        if [ -d "$candidate" ]; then app_source="$candidate"; break; fi
+      done
+    fi
+    if [ ! -d "$app_source" ]; then
+      hdiutil detach "$mount_point" >/dev/null 2>&1 || true
+      rm -f "$download_file"
+      fail "Google DMG did not contain Antigravity.app. Fix: download the current build from $OFFICIAL_DESKTOP_URL and retry."
+    fi
+    mkdir -p "$HOME/Applications"
+    app_target="$HOME/Applications/Antigravity.app"
+    rm -rf "$app_target"
+    ditto "$app_source" "$app_target" || {
+      hdiutil detach "$mount_point" >/dev/null 2>&1 || true
+      rm -f "$download_file"
+      fail "Google Antigravity app copy failed. Fix: check free space and write access to $HOME/Applications, then retry."
+    }
+    hdiutil detach "$mount_point" >/dev/null 2>&1 || echo "  [warning] DMG eject failed; eject $mount_point in Finder."
+    rm -f "$download_file"
+  fi
 fi
 
 repair_linux_sandbox() {
@@ -364,8 +480,15 @@ repair_linux_sandbox() {
   local desktop_bin helper owner mode
   desktop_bin="$(command -v antigravity-app || command -v antigravity || true)"
   [ -n "$desktop_bin" ] || return 0
+  if command -v readlink >/dev/null 2>&1; then
+    desktop_bin="$(readlink -f "$desktop_bin" 2>/dev/null || printf '%s' "$desktop_bin")"
+  fi
   helper="$(dirname "$desktop_bin")/chrome-sandbox"
-  [ -f "$helper" ] || return 0
+  if [ ! -f "$helper" ]; then
+    echo "  [warning] No chrome-sandbox helper is installed beside $desktop_bin; permission repair is unavailable."
+    echo "  [warning] The launcher will use --no-sandbox only because its Linux helper check fails."
+    return 0
+  fi
   owner="$(stat -c '%u' "$helper" 2>/dev/null || echo '?')"
   mode="$(stat -c '%a' "$helper" 2>/dev/null || echo '?')"
   if [ "$owner" = "0" ] && [ "$mode" = "4755" ]; then
@@ -373,14 +496,28 @@ repair_linux_sandbox() {
     return 0
   fi
   echo "  [warning] chrome-sandbox permissions are owner=$owner mode=$mode; Chromium sandbox cannot start."
+  if [ "${EUID:-$(id -u)}" -ne 0 ] && [ -z "$SUDO" ]; then
+    echo "  [warning] sudo is unavailable, so the helper cannot be repaired; the launcher will use --no-sandbox."
+    echo "  [warning] Fix: install sudo, then re-run this installer to set root ownership and mode 4755."
+    return 0
+  fi
   if prompt_yn "Repair chrome-sandbox owner/mode with sudo"; then
     $SUDO chown root:root "$helper" && $SUDO chmod 4755 "$helper" || {
       echo "  [warning] Sandbox repair failed; launcher will use --no-sandbox only for this broken installation."
+      echo "  [warning] Fix: run 'sudo chown root:root $helper && sudo chmod 4755 $helper', then re-run this installer."
       return 0
     }
-    echo "  [ok] chrome-sandbox permissions repaired"
+    owner="$(stat -c '%u' "$helper" 2>/dev/null || echo '?')"
+    mode="$(stat -c '%a' "$helper" 2>/dev/null || echo '?')"
+    if [ "$owner" = "0" ] && [ "$mode" = "4755" ]; then
+      echo "  [ok] chrome-sandbox permissions repaired"
+    else
+      echo "  [warning] Sandbox repair did not stick (owner=$owner mode=$mode); launcher will use --no-sandbox."
+      echo "  [warning] Fix: check filesystem mount options and run 'sudo chown root:root $helper && sudo chmod 4755 $helper'."
+    fi
   else
     echo "  [warning] Sandbox repair declined; launcher will use --no-sandbox only for this broken installation."
+    echo "  [warning] Fix: re-run installer and accept the chrome-sandbox repair prompt to restore sandboxing."
   fi
 }
 
@@ -429,8 +566,10 @@ print_check "agy CLI" has_agy_cli || checks_ok=0
 print_check "Python 3.9+" python_meets_min_version || checks_ok=0
 print_check "Tkinter" has_tkinter || checks_ok=0
 if [ "$OS_NAME" = "Linux" ]; then
-  print_check "Desktop shortcut" test -f "$HOME/Desktop/Antigravity-Multi.desktop" || checks_ok=0
+  desktop_dir="${XDG_DESKTOP_DIR:-$HOME/Desktop}"
+  print_check "Desktop shortcut" test -f "$desktop_dir/Antigravity-Multi.desktop" || checks_ok=0
 else
+  print_check "Desktop shortcut" test -e "$HOME/Desktop/Antigravity Multi.app" || checks_ok=0
   print_check "Application bundle" test -d "$HOME/Applications/Antigravity Multi.app" || checks_ok=0
 fi
 [ "$checks_ok" -eq 1 ] || fail "Self-check failed. Fix the FAIL line above, then re-run this command."
@@ -444,7 +583,9 @@ elif [ "$OS_NAME" = "Darwin" ]; then
   echo "  (or double-click 'Antigravity Multi' on your Desktop / ~/Applications)"
 fi
 
-if [ "$OS_NAME" = "Darwin" ]; then
+if [ "$NO_LAUNCH" -eq 1 ]; then
+  echo "Launcher not auto-opened: --no-launch was requested."
+elif [ "$OS_NAME" = "Darwin" ]; then
   open "$HOME/Applications/Antigravity Multi.app" || fail "Installation passed but macOS could not open the launcher. Run $INSTALL_DIR/run.sh to see the error."
 elif [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
   nohup "$INSTALL_DIR/run.sh" >/tmp/antigravity-multi-launcher.log 2>&1 &

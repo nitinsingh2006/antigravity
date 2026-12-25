@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import errno
 import os
 import platform
 import re
@@ -30,6 +31,9 @@ IS_LINUX = platform.system() == "Linux"
 DEFAULT_PROFILES_ROOT = Path.home() / ".antigravity-profiles"
 HUB_START_TIMEOUT_SECONDS = 90.0
 HUB_POLL_INTERVAL_SECONDS = 0.25
+_HISTORY_LOCKS_GUARD = threading.Lock()
+_HISTORY_THREAD_LOCKS: Dict[str, threading.Lock] = {}
+SQLITE_BUSY_TIMEOUT_SECONDS = 30.0
 
 
 def _binary_candidates() -> List[Path]:
@@ -44,6 +48,7 @@ def _binary_candidates() -> List[Path]:
         local_app = os.environ.get("LOCALAPPDATA")
         prog_files = os.environ.get("ProgramFiles")
         if local_app:
+            candidates.append(Path(local_app) / "antigravity" / "bin" / "antigravity-app")
             candidates.append(Path(local_app) / "Programs" / "Antigravity" / "Antigravity.exe")
             candidates.append(Path(local_app) / "Google" / "Antigravity" / "Antigravity.exe")
             candidates.append(Path(local_app) / "Google" / "Antigravity" / "Application" / "Antigravity.exe")
@@ -53,6 +58,8 @@ def _binary_candidates() -> List[Path]:
         return candidates
     return [
         Path.home() / "Downloads" / "Antigravity" / "Antigravity-x64" / "antigravity",
+        Path.home() / ".local" / "bin" / "antigravity-app",
+        Path.home() / ".local" / "opt" / "antigravity" / "Antigravity.AppImage",
         Path("/usr/bin/antigravity-app"),
         Path("/usr/local/bin/antigravity-app"),
         Path("/opt/antigravity/antigravity"),
@@ -323,7 +330,8 @@ def link_user_folders(
             if IS_WINDOWS and target.is_dir() and _create_windows_junction(link_path, target):
                 continue
             warnings.warn(
-                f"Could not link {target.name} into this profile; Windows symlink/junction permission may be unavailable.",
+                f"Could not link {target.name} into this profile; that real folder will not appear in this profile. "
+                "Fix: enable Windows Developer Mode or allow directory junctions, then run Create / Sync Profiles again.",
                 RuntimeWarning,
                 stacklevel=2,
             )
@@ -358,40 +366,85 @@ def _create_windows_junction(link_path: Path, target: Path) -> bool:
         return False
 
 
+def _paths_refer_to_same_directory(path: Path, target: Path) -> bool:
+    """Return True for symlink/junction aliases without following file links."""
+    try:
+        if os.path.samefile(path, target):
+            return True
+    except OSError:
+        pass
+    try:
+        return path.resolve() == target.resolve()
+    except OSError:
+        return False
+
+
 def shared_dir(root: Path = DEFAULT_PROFILES_ROOT) -> Path:
     """Return root directory for chat history & projects shared across profiles."""
     return root / "shared"
 
 
 @contextmanager
-def history_sync_lock(root: Path = DEFAULT_PROFILES_ROOT, timeout_seconds: float = 15.0):
-    """Cross-platform atomic-directory lock for the shared SQLite sync operation."""
-    lock_dir = shared_dir(root) / ".history-sync.lock"
+def history_sync_lock(root: Path = DEFAULT_PROFILES_ROOT, timeout_seconds: float = 60.0):
+    """Serialize profile history syncs across threads and processes."""
+    lock_path = shared_dir(root) / ".history-sync.lock"
+    key = str(lock_path.resolve())
+    with _HISTORY_LOCKS_GUARD:
+        thread_lock = _HISTORY_THREAD_LOCKS.setdefault(key, threading.Lock())
     deadline = time.monotonic() + timeout_seconds
-    acquired = False
-    while time.monotonic() < deadline:
-        try:
-            lock_dir.mkdir(parents=True)
-            acquired = True
-            break
-        except FileExistsError:
-            try:
-                # A terminated launcher must not block future syncs forever.
-                if time.time() - lock_dir.stat().st_mtime > 300:
-                    lock_dir.rmdir()
-                    continue
-            except OSError:
-                pass
-            time.sleep(0.05)
-    if not acquired:
+    remaining = max(0.0, deadline - time.monotonic())
+    if not thread_lock.acquire(timeout=remaining):
         raise TimeoutError("Shared history is busy in another launcher; try again in a moment.")
+
+    lock_file = None
+    os_lock_acquired = False
     try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path.touch(exist_ok=True)
+        lock_file = lock_path.open("r+b")
+        if lock_file.seek(0, os.SEEK_END) == 0:
+            lock_file.write(b"\0")
+            lock_file.flush()
+
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os_lock_acquired = True
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK, None):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        "Shared history is busy in another launcher; close the other launcher and retry."
+                    ) from exc
+                time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
         yield
     finally:
-        try:
-            lock_dir.rmdir()
-        except OSError:
-            pass
+        if lock_file is not None:
+            if os_lock_acquired:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+
+                        lock_file.seek(0)
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            lock_file.close()
+        thread_lock.release()
 
 
 def _merge_dir_into(src: Path, dst: Path) -> None:
@@ -422,8 +475,15 @@ def _merge_dir_into(src: Path, dst: Path) -> None:
                 pass
 
 
-def ensure_shared_history(profile: Profile, root: Path = DEFAULT_PROFILES_ROOT) -> None:
+def ensure_shared_history(
+    profile: Profile,
+    root: Path = DEFAULT_PROFILES_ROOT,
+    _lock_held: bool = False,
+) -> None:
     """Symlink conversations, brain, annotations, and projects to root/shared."""
+    if not _lock_held:
+        with history_sync_lock(root):
+            return ensure_shared_history(profile, root, _lock_held=True)
     _create_profile_dirs(profile, root)
     sroot = shared_dir(root)
     home = profile.home_dir(root)
@@ -441,6 +501,11 @@ def ensure_shared_history(profile: Profile, root: Path = DEFAULT_PROFILES_ROOT) 
     for local_path, shared_path in mappings:
         shared_path.mkdir(parents=True, exist_ok=True)
         local_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Windows directory junctions are not reported as symlinks by older
+        # Python versions. Check aliases before merging to keep reruns safe.
+        if local_path.exists() and _paths_refer_to_same_directory(local_path, shared_path):
+            continue
 
         if local_path.is_symlink():
             try:
@@ -465,7 +530,7 @@ def ensure_shared_history(profile: Profile, root: Path = DEFAULT_PROFILES_ROOT) 
             if not local_path.exists():
                 warnings.warn(
                     f"Could not link shared history at {local_path}; using a copy that will not live-sync. "
-                    "Enable Developer Mode or permit junction creation.",
+                    "Fix: enable Windows Developer Mode or allow directory junctions, then re-run the launcher.",
                     RuntimeWarning,
                     stacklevel=2,
                 )
@@ -481,27 +546,33 @@ def merge_summary_db(
     if not src_db.is_file():
         return
     dst_db.parent.mkdir(parents=True, exist_ok=True)
-    if not dst_db.is_file():
-        try:
-            shutil.copy2(src_db, dst_db)
-            if target_app_data_dir:
-                con = sqlite3.connect(str(dst_db), timeout=5.0)
-                try:
-                    cols = {r[1] for r in con.execute("PRAGMA table_info(conversation_summaries)").fetchall()}
-                    if "app_data_dir" in cols:
-                        con.execute("UPDATE conversation_summaries SET app_data_dir = ?", (target_app_data_dir,))
-                        con.commit()
-                finally:
-                    con.close()
-        except (sqlite3.Error, OSError):
-            pass
-        return
-
     src_con = None
     dst_con = None
     try:
-        src_con = sqlite3.connect(str(src_db), timeout=5.0)
-        dst_con = sqlite3.connect(str(dst_db), timeout=5.0)
+        src_con = sqlite3.connect(str(src_db), timeout=SQLITE_BUSY_TIMEOUT_SECONDS)
+        src_con.execute(f"PRAGMA busy_timeout = {int(SQLITE_BUSY_TIMEOUT_SECONDS * 1000)}")
+
+        # SQLite's backup API sees committed WAL pages consistently. Copying a
+        # live .db file directly can omit rows that are still in its -wal file.
+        if not dst_db.is_file():
+            dst_con = sqlite3.connect(str(dst_db), timeout=SQLITE_BUSY_TIMEOUT_SECONDS)
+            dst_con.execute(f"PRAGMA busy_timeout = {int(SQLITE_BUSY_TIMEOUT_SECONDS * 1000)}")
+            src_con.backup(dst_con, sleep=0.1)
+            if target_app_data_dir:
+                cols = {
+                    r[1]
+                    for r in dst_con.execute("PRAGMA table_info(conversation_summaries)").fetchall()
+                }
+                if "app_data_dir" in cols:
+                    dst_con.execute(
+                        "UPDATE conversation_summaries SET app_data_dir = ?",
+                        (target_app_data_dir,),
+                    )
+                    dst_con.commit()
+            return
+
+        dst_con = sqlite3.connect(str(dst_db), timeout=SQLITE_BUSY_TIMEOUT_SECONDS)
+        dst_con.execute(f"PRAGMA busy_timeout = {int(SQLITE_BUSY_TIMEOUT_SECONDS * 1000)}")
 
         src_tables = {
             r[0]
@@ -586,8 +657,6 @@ def merge_summary_db(
                 to_upsert,
             )
             dst_con.commit()
-    except (sqlite3.Error, OSError):
-        pass
     finally:
         if src_con is not None:
             src_con.close()
@@ -601,20 +670,25 @@ def _count_summary_quality(db_path: Path) -> tuple[int, int]:
         return (0, 0)
     con = None
     try:
-        con = sqlite3.connect(str(db_path), timeout=5.0)
+        con = sqlite3.connect(str(db_path), timeout=SQLITE_BUSY_TIMEOUT_SECONDS)
+        con.execute(f"PRAGMA busy_timeout = {int(SQLITE_BUSY_TIMEOUT_SECONDS * 1000)}")
         tables = {
             r[0]
             for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
         if "conversation_summaries" not in tables:
             return (0, 0)
+        cols = {
+            row[1]
+            for row in con.execute("PRAGMA table_info(conversation_summaries)").fetchall()
+        }
+        if not {"title", "conversation_id"}.issubset(cols):
+            return (0, 0)
         total, titled = con.execute(
             "SELECT COUNT(*), SUM(CASE WHEN title != '' THEN 1 ELSE 0 END) "
             "FROM conversation_summaries"
         ).fetchone()
         return (int(titled or 0), int(total or 0))
-    except (sqlite3.Error, OSError):
-        return (0, 0)
     finally:
         if con is not None:
             con.close()
@@ -707,7 +781,7 @@ def sync_all_profiles_history(
     synced = 0
     with history_sync_lock(root):
         for profile in cfg.profiles:
-            ensure_shared_history(profile, root)
+            ensure_shared_history(profile, root, _lock_held=True)
             if profile.id not in active:
                 sync_profile_summary_db(profile, root, push=True, pull=False, _lock_held=True)
         for profile in cfg.profiles:

@@ -120,9 +120,8 @@ EOF
     rm -rf "$(dirname "$ICONSET_DIR")"
   fi
 
-  if [ -d "$HOME/Desktop" ]; then
-    ln -sfn "$APP_BUNDLE" "$HOME/Desktop/Antigravity Multi.app"
-  fi
+  mkdir -p "$HOME/Desktop"
+  ln -sfn "$APP_BUNDLE" "$HOME/Desktop/Antigravity Multi.app"
 fi
 
 echo "==> Running unit tests..."

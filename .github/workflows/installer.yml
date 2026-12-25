@@ -29,13 +29,13 @@ jobs:
       - name: Bootstrap curl & bash inside minimal container
         run: |
           if command -v apt-get >/dev/null 2>&1; then
-            apt-get update -y && apt-get install -y curl ca-certificates
+            apt-get update -y && apt-get install -y curl ca-certificates python3 python3-tk xvfb
           elif command -v dnf >/dev/null 2>&1; then
-            dnf install -y curl ca-certificates
+            dnf install -y curl ca-certificates python3 python3-tkinter xorg-x11-server-Xvfb
           elif command -v pacman >/dev/null 2>&1; then
-            pacman -Sy --noconfirm --needed curl ca-certificates
+            pacman -Sy --noconfirm --needed curl ca-certificates python tk xorg-server-xvfb
           elif command -v zypper >/dev/null 2>&1; then
-            zypper --non-interactive install curl ca-certificates
+            zypper --non-interactive install curl ca-certificates python3 python3-tk xorg-x11-server
           fi
 
       - name: Checkout repository
@@ -43,6 +43,11 @@ jobs:
 
       - name: Dry-run (detect missing deps)
         run: bash install.sh --dry-run
+
+      - name: Run cross-distro unit and GUI smoke tests
+        run: |
+          python3 -m unittest discover -s tests -v
+          xvfb-run -a python3 -m unittest discover -s tests -p 'gui_smoke.py' -v
 
       - name: Run full installer (-y --no-wait)
         env:
