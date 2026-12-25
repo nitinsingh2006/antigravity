@@ -93,7 +93,7 @@
 - **RAM Usage:** Each full Desktop window uses significant memory. Create as many profiles as you need, and keep only a few running at once (or use **Web Hub** for lighter sessions).
 - **Custom Login Browser (Linux):** Login links open in your system default browser. To force a specific browser (e.g., Firefox), set `"preferred_browser": "firefox"` in `~/.antigravity-profiles/config.json`.
 - **Local Storage Only:** Everything is stored locally in `~/.antigravity-profiles/` — no external servers or cloud sync.
-- **Platform Testing Status:** Tested on Linux (Ubuntu). Windows and macOS (`install.ps1`, `setup.ps1`, `run.bat`, and macOS `.app` bundle) are **untested** on real devices — reports and PRs are welcome.
+- **Platform Testing Status:** Tested on Linux (Ubuntu). Installer passed in CI on **Ubuntu, Fedora, Arch, openSUSE, macOS, and Windows**; app launch and login on **Windows/macOS remain untested on real devices** — reports and PRs are welcome.
 
 ## Contributing
 
