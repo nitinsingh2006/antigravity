@@ -195,8 +195,19 @@ except TimeoutError:
         self.assertIn("==> Self-check", installer)
         self.assertIn("DESKTOP_METHOD=\"appimage\"", installer)
         self.assertIn("DESKTOP_METHOD=\"dmg\"", installer)
-        self.assertIn("Official Google AppImage download failed", installer)
+        self.assertIn('desktop_file="Antigravity.deb"', installer)
+        self.assertIn("Official Google DEB download failed", installer)
+        self.assertIn("Official Google tar.gz download failed", installer)
         self.assertIn("Official Google DMG download failed", installer)
+
+    def test_posix_deb_install_continues_to_clone_and_setup(self) -> None:
+        installer = (Path(__file__).resolve().parents[1] / "install.sh").read_text(encoding="utf-8")
+        deb_install = installer.index('$SUDO dpkg -i "$download_file"')
+        clone_or_update = installer.index('echo "==> Preparing repository at $INSTALL_DIR..."')
+        setup = installer.index('echo "==> Running setup.sh..."')
+        self.assertLess(deb_install, clone_or_update)
+        self.assertLess(clone_or_update, setup)
+        self.assertNotIn("exit 0", installer[deb_install:clone_or_update])
 
     def test_hub_wait_budget_and_redacted_failure_log(self) -> None:
         self.assertGreaterEqual(HUB_START_TIMEOUT_SECONDS, 90)

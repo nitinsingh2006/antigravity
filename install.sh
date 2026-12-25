@@ -8,6 +8,7 @@ INSTALL_DIR="${ANTIGRAVITY_MULTI_DIR:-$HOME/.local/share/antigravity-multi}"
 OFFICIAL_DESKTOP_URL="https://antigravity.google/download"
 OFFICIAL_CLI_INSTALL_URL="https://antigravity.google/cli/install.sh"
 OFFICIAL_BREW_INSTALL_URL="https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
+PINNED_DESKTOP_VERSION="2.43.1-4643048328658944"
 
 ASSUME_YES=0
 DRY_RUN=0
@@ -99,6 +100,7 @@ has_antigravity_desktop() {
   [ -x "$HOME/Downloads/Antigravity/Antigravity-x64/antigravity" ] && return 0
   [ -x "$HOME/.local/bin/antigravity-app" ] && return 0
   [ -x "$HOME/.local/opt/antigravity/Antigravity.AppImage" ] && return 0
+  [ -x "$HOME/.local/opt/antigravity/antigravity" ] && return 0
   [ -x "/opt/antigravity/antigravity" ] && return 0
   [ -x "/usr/bin/antigravity" ] && return 0
   [ -x "/usr/local/bin/antigravity" ] && return 0
@@ -108,51 +110,26 @@ has_antigravity_desktop() {
 }
 
 resolve_official_desktop_download() {
-  local os_tag="$1" arch_tag="$2" filename="$3" page_file result
+  local arch_tag="$1" filename="$2" page_file version result
   page_file="$(mktemp "${TMPDIR:-/tmp}/antigravity-download-page.XXXXXX")" || return 1
-  if ! curl -fsSL --retry 2 "$OFFICIAL_DESKTOP_URL" -o "$page_file"; then
-    rm -f "$page_file"
-    return 1
-  fi
-  python3 - "$page_file" "$os_tag" "$arch_tag" "$filename" <<'PY'
-import sys
-from html.parser import HTMLParser
+  version=""
+  if curl -fsSL --retry 2 "$OFFICIAL_DESKTOP_URL" -o "$page_file"; then
+    version="$(python3 - "$page_file" <<'PY'
+import re, sys
 from pathlib import Path
-from urllib.parse import unquote, urlparse
-
-page_file, os_tag, arch_tag, filename = sys.argv[1:]
-
-class Links(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.hrefs = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag.lower() == "a":
-            for key, value in attrs:
-                if key.lower() == "href" and value:
-                    self.hrefs.append(value)
-
-links = Links()
-links.feed(Path(page_file).read_text(encoding="utf-8", errors="replace"))
-for href in links.hrefs:
-    parsed = urlparse(href)
-    if parsed.scheme != "https" or parsed.netloc.lower() != "storage.googleapis.com":
-        continue
-    path = unquote(parsed.path)
-    if "/antigravity-public/antigravity-hub/" not in path:
-        continue
-    if f"/{os_tag}/" not in path or f"/{arch_tag}/" not in path:
-        continue
-    if path.rsplit("/", 1)[-1].lower() == filename.lower():
-        print(href)
-        break
-else:
-    raise SystemExit(1)
+text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+versions = re.findall(r"(?<![0-9])([0-9]+\\.[0-9]+\\.[0-9]+-[0-9]{8,})(?![0-9])", text)
+if versions:
+    print(versions[-1])
 PY
-  result=$?
+)"
+  fi
   rm -f "$page_file"
-  return "$result"
+  if [ -z "$version" ]; then
+    version="$PINNED_DESKTOP_VERSION"
+    echo "  [warning] Could not read the current Antigravity version; using verified fallback $version." >&2
+  fi
+  printf 'https://storage.googleapis.com/antigravity-public/antigravity-hub/%s/%s/%s\n' "$version" "$arch_tag" "$filename"
 }
 
 has_agy_cli() {
@@ -287,13 +264,8 @@ if has_antigravity_desktop; then
   echo "  [ok] Google Antigravity Desktop"
 else
   echo "  [missing] Google Antigravity Desktop"
-  if [ "$OS_NAME" = "Linux" ] && [ "$PKG_MGR" = "apt" ]; then
-    MISSING_LABELS+=("Google Antigravity Desktop (official Google APT repository)")
-    INSTALL_DESKTOP=1
-    DESKTOP_METHOD="apt"
-    command -v gpg >/dev/null 2>&1 || MISSING_PKGS+=("gpg")
-  elif [ "$OS_NAME" = "Linux" ]; then
-    MISSING_LABELS+=("Google Antigravity Desktop (official Google AppImage)")
+  if [ "$OS_NAME" = "Linux" ]; then
+    MISSING_LABELS+=("Google Antigravity Desktop (official Google tar.gz)")
     INSTALL_DESKTOP=1
     DESKTOP_METHOD="appimage"
   elif [ "$OS_NAME" = "Darwin" ]; then
@@ -421,20 +393,43 @@ if [ "$INSTALL_DESKTOP" -eq 1 ]; then
       aarch64|arm64) arch_tag="linux-arm" ;;
       *) fail "Google Antigravity AppImage has no supported build for Linux/$local_arch. Fix: install the official app manually from $OFFICIAL_DESKTOP_URL." ;;
     esac
-    echo "==> Resolving the current official Google Antigravity AppImage..."
-    desktop_url="$(resolve_official_desktop_download linux "$arch_tag" Antigravity.AppImage)" || \
-      fail "Could not find the official Google AppImage for $local_arch. Fix: check $OFFICIAL_DESKTOP_URL and retry."
+    if [ "$PKG_MGR" = "apt" ]; then
+      desktop_file="Antigravity.deb"
+    else
+      desktop_file="Antigravity.tar.gz"
+    fi
+    echo "==> Resolving the official Google Antigravity $desktop_file..."
+    desktop_url="$(resolve_official_desktop_download "$arch_tag" "$desktop_file")"
+    case "$desktop_url" in https://storage.googleapis.com/antigravity-public/antigravity-hub/*) ;; *) fail "Resolved download URL is outside Google's official HTTPS storage host." ;; esac
+    if [ "$desktop_file" = "Antigravity.deb" ]; then
+      download_file="$(mktemp "${TMPDIR:-/tmp}/antigravity-deb.XXXXXX")" || fail "Could not create temporary package. Fix: free disk space and retry."
+      curl -fsSL --retry 2 "$desktop_url" -o "$download_file" || { rm -f "$download_file"; fail "Official Google DEB download failed. Fix: check network and retry."; }
+      dpkg-deb --info "$download_file" >/dev/null 2>&1 || { rm -f "$download_file"; fail "Downloaded Google DEB is incomplete or invalid. Fix: retry the download."; }
+      $SUDO dpkg -i "$download_file" || { rm -f "$download_file"; fail "Google DEB install failed. Fix: resolve dpkg errors and retry."; }
+      rm -f "$download_file"
+    else
     app_dir="$HOME/.local/opt/antigravity"
-    app_image="$app_dir/Antigravity.AppImage"
+    app_image="$app_dir/Antigravity.tar.gz"
     app_link="$HOME/.local/bin/antigravity-app"
     mkdir -p "$app_dir" "$HOME/.local/bin"
     if [ -e "$app_link" ] && [ ! -L "$app_link" ]; then
       fail "$app_link is an existing non-symlink. Fix: move it aside, then re-run this command."
     fi
-    download_file="$(mktemp "${TMPDIR:-/tmp}/antigravity-appimage.XXXXXX")" || fail "Could not create a temporary AppImage file. Fix: free temporary disk space and retry."
-    curl -fsSL --retry 2 "$desktop_url" -o "$download_file" || { rm -f "$download_file"; fail "Official Google AppImage download failed. Fix: check network access and retry."; }
-    chmod 755 "$download_file" && mv -f "$download_file" "$app_image" || fail "Google AppImage installation failed. Fix: check write permissions for $app_dir and retry."
-    ln -sfn "$app_image" "$app_link" || fail "Could not add antigravity-app to PATH. Fix: check write permissions for $HOME/.local/bin and retry."
+    download_file="$(mktemp "${TMPDIR:-/tmp}/antigravity-tarball.XXXXXX")" || fail "Could not create a temporary archive. Fix: free disk space and retry."
+    curl -fsSL --retry 2 "$desktop_url" -o "$download_file" || { rm -f "$download_file"; fail "Official Google tar.gz download failed. Fix: check network access and retry."; }
+    tar -tzf "$download_file" >/dev/null 2>&1 || { rm -f "$download_file"; fail "Downloaded Google tar.gz is incomplete or invalid. Fix: retry the download."; }
+    extract_dir="$app_dir/.extract-$$"
+    mkdir -p "$extract_dir"
+    tar -xzf "$download_file" -C "$extract_dir" || { rm -rf "$extract_dir"; rm -f "$download_file"; fail "Google archive extraction failed. Fix: check disk space and retry."; }
+    rm -f "$download_file"
+    binary="$(find "$extract_dir" -type f \( -name antigravity -o -name antigravity-app \) -print -quit)"
+    [ -n "$binary" ] || { rm -rf "$extract_dir"; fail "Google archive has no Antigravity executable. Fix: verify the official package and retry."; }
+    rm -rf "$app_dir/current"
+    mv "$extract_dir" "$app_dir/current" || fail "Could not activate extracted app. Fix: check permissions for $app_dir."
+    binary="$app_dir/current/${binary#"$extract_dir"/}"
+    chmod 755 "$binary"
+    ln -sfn "$binary" "$app_link" || fail "Could not add antigravity-app to PATH. Fix: check write permissions for $HOME/.local/bin and retry."
+    fi
   elif [ "$DESKTOP_METHOD" = "dmg" ]; then
     case "$(uname -m)" in
       arm64|aarch64) arch_tag="darwin-arm" ;;
@@ -442,7 +437,7 @@ if [ "$INSTALL_DESKTOP" -eq 1 ]; then
       *) fail "Google Antigravity Desktop has no supported DMG for $(uname -m). Fix: install it from $OFFICIAL_DESKTOP_URL." ;;
     esac
     echo "==> Resolving the current official Google Antigravity DMG..."
-    desktop_url="$(resolve_official_desktop_download macos "$arch_tag" Antigravity.dmg)" || \
+    desktop_url="$(resolve_official_desktop_download "$arch_tag" Antigravity.dmg)" || \
       fail "Could not find the official Google DMG for $(uname -m). Fix: check $OFFICIAL_DESKTOP_URL and retry."
     download_file="$(mktemp "${TMPDIR:-/tmp}/antigravity-dmg.XXXXXX")" || fail "Could not create a temporary DMG file. Fix: free temporary disk space and retry."
     curl -fsSL --retry 2 "$desktop_url" -o "$download_file" || { rm -f "$download_file"; fail "Official Google DMG download failed. Fix: check network access and retry."; }
