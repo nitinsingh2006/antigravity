@@ -16,6 +16,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -334,6 +335,37 @@ def shared_dir(root: Path = DEFAULT_PROFILES_ROOT) -> Path:
     return root / "shared"
 
 
+@contextmanager
+def history_sync_lock(root: Path = DEFAULT_PROFILES_ROOT, timeout_seconds: float = 15.0):
+    """Cross-platform atomic-directory lock for the shared SQLite sync operation."""
+    lock_dir = shared_dir(root) / ".history-sync.lock"
+    deadline = time.monotonic() + timeout_seconds
+    acquired = False
+    while time.monotonic() < deadline:
+        try:
+            lock_dir.mkdir(parents=True)
+            acquired = True
+            break
+        except FileExistsError:
+            try:
+                # A terminated launcher must not block future syncs forever.
+                if time.time() - lock_dir.stat().st_mtime > 300:
+                    lock_dir.rmdir()
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.05)
+    if not acquired:
+        raise TimeoutError("Shared history is busy in another launcher; try again in a moment.")
+    try:
+        yield
+    finally:
+        try:
+            lock_dir.rmdir()
+        except OSError:
+            pass
+
+
 def _merge_dir_into(src: Path, dst: Path) -> None:
     """Move non-conflicting entries from src directory into dst directory."""
     dst.mkdir(parents=True, exist_ok=True)
@@ -565,8 +597,12 @@ def sync_profile_summary_db(
     root: Path = DEFAULT_PROFILES_ROOT,
     push: bool = True,
     pull: bool = True,
+    _lock_held: bool = False,
 ) -> None:
     """Safely sync conversation_summaries.db and per-surface proto caches with shared store."""
+    if not _lock_held:
+        with history_sync_lock(root):
+            return sync_profile_summary_db(profile, root, push, pull, _lock_held=True)
     shared_root = shared_dir(root) / "antigravity"
     shared_db = shared_root / "conversation_summaries.db"
     # Keep Desktop (antigravity) and Web Hub (antigravity-cli) proto caches separate
@@ -633,14 +669,15 @@ def sync_all_profiles_history(
         return 0
     active = running_ids or set()
     synced = 0
-    for profile in cfg.profiles:
-        ensure_shared_history(profile, root)
-        if profile.id not in active:
-            sync_profile_summary_db(profile, root, push=True, pull=False)
-    for profile in cfg.profiles:
-        if profile.id not in active:
-            sync_profile_summary_db(profile, root, push=False, pull=True)
-            synced += 1
+    with history_sync_lock(root):
+        for profile in cfg.profiles:
+            ensure_shared_history(profile, root)
+            if profile.id not in active:
+                sync_profile_summary_db(profile, root, push=True, pull=False, _lock_held=True)
+        for profile in cfg.profiles:
+            if profile.id not in active:
+                sync_profile_summary_db(profile, root, push=False, pull=True, _lock_held=True)
+                synced += 1
     return synced
 
 

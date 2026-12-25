@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -28,6 +29,7 @@ from core import (
     list_shared_conversation_ids,
     load_config,
     hub_failure_details,
+    history_sync_lock,
     HUB_START_TIMEOUT_SECONDS,
     HUB_POLL_INTERVAL_SECONDS,
     merge_summary_db,
@@ -76,6 +78,23 @@ class TestCore(unittest.TestCase):
                 fake_stat = mock.Mock(st_uid=0, st_mode=0o4755)
                 with mock.patch.object(Path, "stat", return_value=fake_stat):
                     self.assertTrue(linux_sandbox_available(str(binary)))
+
+    def test_shared_history_lock_serializes_concurrent_launchers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            entered = []
+
+            def contender() -> None:
+                with history_sync_lock(root, timeout_seconds=2):
+                    entered.append("second")
+
+            with history_sync_lock(root):
+                worker = threading.Thread(target=contender)
+                worker.start()
+                time.sleep(0.1)
+                self.assertEqual(entered, [])
+            worker.join(timeout=2)
+            self.assertEqual(entered, ["second"])
 
     def test_windows_installer_requires_google_publisher_verification(self) -> None:
         installer = (Path(__file__).resolve().parents[1] / "install.ps1").read_text(encoding="utf-8")
