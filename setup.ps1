@@ -45,6 +45,10 @@ Write-Host "==> Running unit tests..."
 Push-Location $ScriptDir
 try {
     & $PythonCmd -m unittest discover -s tests
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Error: Unit tests failed." -ForegroundColor Red
+        exit $LASTEXITCODE
+    }
 } finally {
     Pop-Location
 }

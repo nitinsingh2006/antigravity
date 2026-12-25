@@ -1,11 +1,14 @@
 """Unit tests for core profile isolation and config logic."""
 
+import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
 from core import (
+    IS_LINUX,
+    IS_WINDOWS,
     LauncherConfig,
     ProcessManager,
     Profile,
@@ -63,23 +66,29 @@ class TestCore(unittest.TestCase):
             expected_home = str(root / "profile_3" / "home")
             expected_bin = str(root / "bin")
             self.assertEqual(env["HOME"], expected_home)
-            self.assertEqual(env["XDG_CONFIG_HOME"], f"{expected_home}/.config")
-            self.assertEqual(env["XDG_DATA_HOME"], f"{expected_home}/.local/share")
-            self.assertEqual(env["XDG_CACHE_HOME"], f"{expected_home}/.cache")
             self.assertEqual(env["AGY_ORIG_HOME"], "/home/real")
             self.assertEqual(env["AGY_ORIG_DBUS_SESSION_BUS_ADDRESS"], "unix:path=/run/user/1000/bus")
             self.assertEqual(env["AGY_ORIG_PATH"], "/usr/bin")
-            self.assertEqual(env["PATH"], f"{expected_bin}:/usr/bin")
-            self.assertEqual(env["BROWSER"], f"{expected_bin}/xdg-open")
-            self.assertEqual(env["NO_AT_BRIDGE"], "1")
-            self.assertEqual(env["GTK_A11Y"], "none")
             self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", env)
             self.assertNotIn("GNOME_KEYRING_CONTROL", env)
+            if IS_WINDOWS:
+                self.assertEqual(env["USERPROFILE"], expected_home)
+                self.assertEqual(env["APPDATA"], str(root / "profile_3" / "home" / "AppData" / "Roaming"))
+                self.assertEqual(env["LOCALAPPDATA"], str(root / "profile_3" / "home" / "AppData" / "Local"))
+            else:
+                self.assertEqual(env["XDG_CONFIG_HOME"], f"{expected_home}/.config")
+                self.assertEqual(env["XDG_DATA_HOME"], f"{expected_home}/.local/share")
+                self.assertEqual(env["XDG_CACHE_HOME"], f"{expected_home}/.cache")
+                self.assertEqual(env["PATH"], f"{expected_bin}:/usr/bin")
+                self.assertEqual(env["BROWSER"], f"{expected_bin}/xdg-open")
+                if IS_LINUX:
+                    self.assertEqual(env["NO_AT_BRIDGE"], "1")
+                    self.assertEqual(env["GTK_A11Y"], "none")
 
             # Nested launch (PATH already contains shim_dir) must not recurse
             nested_env = build_isolated_env(
                 profile,
-                base_env={"HOME": "/home/real", "PATH": f"{expected_bin}:/usr/bin"},
+                base_env={"HOME": "/home/real", "PATH": f"{expected_bin}{os.pathsep}/usr/bin"},
                 root=root,
             )
             self.assertEqual(nested_env["AGY_ORIG_PATH"], "/usr/bin")
@@ -87,7 +96,18 @@ class TestCore(unittest.TestCase):
     def test_ensure_browser_shims_creates_executables(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            bin_dir = ensure_browser_shims(root, preferred_browser="firefox")
+            if not IS_LINUX:
+                bin_dir = ensure_browser_shims(root, preferred_browser="firefox")
+                self.assertTrue(bin_dir.is_dir())
+                self.assertFalse((bin_dir / "xdg-open").exists())
+                return
+
+            # Use a temporary executable so this test works on headless CI without Firefox installed
+            fake_browser = root / "fake-firefox"
+            fake_browser.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            fake_browser.chmod(0o755)
+
+            bin_dir = ensure_browser_shims(root, preferred_browser=str(fake_browser))
             xdg_shim = bin_dir / "xdg-open"
             gio_shim = bin_dir / "gio"
             self.assertTrue(xdg_shim.is_file())
@@ -95,14 +115,14 @@ class TestCore(unittest.TestCase):
             self.assertTrue(xdg_shim.stat().st_mode & 0o111)
             self.assertTrue(gio_shim.stat().st_mode & 0o111)
             self.assertIn("AGY_ORIG_DBUS_SESSION_BUS_ADDRESS", xdg_shim.read_text(encoding="utf-8"))
-            self.assertIn("firefox", xdg_shim.read_text(encoding="utf-8"))
+            self.assertIn(str(fake_browser), xdg_shim.read_text(encoding="utf-8"))
             self.assertIn('if [ "${1:-}" = "open" ]', gio_shim.read_text(encoding="utf-8"))
-            self.assertIn("firefox", gio_shim.read_text(encoding="utf-8"))
+            self.assertIn(str(fake_browser), gio_shim.read_text(encoding="utf-8"))
 
             # Default mode (no preferred_browser) delegates to the user's system browser
             bin_dir_default = ensure_browser_shims(root / "default")
             xdg_default = (bin_dir_default / "xdg-open").read_text(encoding="utf-8")
-            self.assertNotIn("firefox", xdg_default)
+            self.assertNotIn(str(fake_browser), xdg_default)
             self.assertIn("xdg-open", xdg_default)
 
     def test_commands_and_config_roundtrip(self) -> None:
@@ -111,24 +131,28 @@ class TestCore(unittest.TestCase):
             profile = Profile(id=2, name="Profile 2", email_label="a@b.com", hub_port=4402)
             cmd_basic = build_desktop_command("/opt/antigravity", profile, root=root, use_dbus_session=False)
             self.assertEqual(cmd_basic[0], "/opt/antigravity")
-            self.assertIn("--no-sandbox", cmd_basic)
-            self.assertIn("--password-store=basic", cmd_basic)
-            self.assertIn("--disable-gpu-sandbox", cmd_basic)
             self.assertIn(f"--user-data-dir={root / 'profile_2' / 'user-data'}", cmd_basic)
             self.assertEqual(cmd_basic[-1], "--new-window")
+            if IS_LINUX:
+                self.assertIn("--no-sandbox", cmd_basic)
+                self.assertIn("--password-store=basic", cmd_basic)
+                self.assertIn("--disable-gpu-sandbox", cmd_basic)
 
             cmd_dbus = build_desktop_command("/opt/antigravity", profile, root=root, use_dbus_session=True)
-            self.assertIn("dbus-run-session", cmd_dbus[0])
             self.assertIn("/opt/antigravity", cmd_dbus)
-            self.assertIn("--no-sandbox", cmd_dbus)
-            self.assertIn("--disable-gpu-sandbox", cmd_dbus)
             self.assertIn(f"--user-data-dir={root / 'profile_2' / 'user-data'}", cmd_dbus)
             self.assertEqual(cmd_dbus[-1], "--new-window")
+            if not IS_WINDOWS:
+                self.assertIn("dbus-run-session", cmd_dbus[0])
+                self.assertIn("--no-sandbox", cmd_dbus)
+                if IS_LINUX:
+                    self.assertIn("--disable-gpu-sandbox", cmd_dbus)
             hub_cmd = build_hub_command("/usr/local/bin/agy", profile, use_dbus_session=False)
             self.assertEqual(hub_cmd, ["/usr/local/bin/agy", "--hub", "--hub-port", "4402"])
-            hub_cmd_dbus = build_hub_command("/usr/local/bin/agy", profile, use_dbus_session=True)
-            self.assertIn("dbus-run-session", hub_cmd_dbus[0])
-            self.assertEqual(hub_cmd_dbus[-4:], ["/usr/local/bin/agy", "--hub", "--hub-port", "4402"])
+            if not IS_WINDOWS:
+                hub_cmd_dbus = build_hub_command("/usr/local/bin/agy", profile, use_dbus_session=True)
+                self.assertIn("dbus-run-session", hub_cmd_dbus[0])
+                self.assertEqual(hub_cmd_dbus[-4:], ["/usr/local/bin/agy", "--hub", "--hub-port", "4402"])
             self.assertEqual(
                 parse_hub_url("  Open in your browser:  http://localhost:4402/#t=abc123XYZ\n"),
                 "http://localhost:4402/#t=abc123XYZ",
