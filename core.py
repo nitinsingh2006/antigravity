@@ -168,31 +168,19 @@ def ensure_profile_count(
             ),
         )
         _create_profile_dirs(profile, root)
+        link_user_folders(profile, root)
         updated.append(profile)
 
     # Keep any extra profiles above `count` if user had more previously
     for pid, profile in sorted(existing_by_id.items()):
         if pid > count:
+            _create_profile_dirs(profile, root)
+            link_user_folders(profile, root)
             updated.append(profile)
 
     cfg.profiles = updated
     save_config(cfg, root)
     return cfg
-
-
-USER_DATA_FOLDERS = (
-    "Desktop",
-    "Documents",
-    "Downloads",
-    "Pictures",
-    "Videos",
-    "Music",
-    "Projects",
-    "Workspace",
-    "Work",
-    "Code",
-    "Developer",
-)
 
 
 def _create_profile_dirs(profile: Profile, root: Path) -> None:
@@ -210,10 +198,28 @@ def link_user_folders(
     root: Path = DEFAULT_PROFILES_ROOT,
     real_home: Optional[Path] = None,
 ) -> None:
-    """Expose real user folders (Desktop, Documents, Downloads, etc.) inside isolated HOME."""
-    src_home = real_home if real_home is not None else Path.home()
+    """Expose non-hidden top-level real-home entries inside an isolated HOME.
+
+    Existing profile entries are deliberately left untouched so profile settings,
+    login data, and user-created files remain isolated.
+    """
     prof_home = profile.home_dir(root)
     prof_home.mkdir(parents=True, exist_ok=True)
+
+    # Existing profiles retain the original home via this link.  Prefer it over
+    # Path.home() so a profile copied between machines or launched from a
+    # different environment keeps exposing the same real files.
+    existing_real_home = prof_home / "RealHome"
+    src_home = real_home
+    if existing_real_home.is_symlink():
+        try:
+            resolved_home = existing_real_home.resolve(strict=True)
+            if resolved_home.is_dir():
+                src_home = resolved_home
+        except OSError:
+            pass
+    if src_home is None:
+        src_home = Path.home()
 
     # Avoid self-referential linking in unusual setups
     try:
@@ -222,10 +228,18 @@ def link_user_folders(
     except OSError:
         return
 
-    for folder_name in USER_DATA_FOLDERS:
-        target = src_home / folder_name
-        link_path = prof_home / folder_name
-        if not target.is_dir() or link_path.exists() or link_path.is_symlink():
+    try:
+        entries = list(src_home.iterdir())
+    except OSError:
+        return
+
+    for target in entries:
+        # Hidden entries include app settings and credentials; they must remain
+        # profile-local.  Do not replace any existing profile entry on a clash.
+        if target.name.startswith("."):
+            continue
+        link_path = prof_home / target.name
+        if link_path.exists() or link_path.is_symlink():
             continue
         try:
             link_path.symlink_to(target)
@@ -1069,6 +1083,16 @@ class ProcessManager:
         if self.is_running(profile.id):
             raise RuntimeError("Stop the profile before resetting its data.")
         pdir = profile.profile_dir(self.root)
+        real_home: Optional[Path] = None
+        real_home_link = profile.home_dir(self.root) / "RealHome"
+        if real_home_link.is_symlink():
+            try:
+                resolved_home = real_home_link.resolve(strict=True)
+                if resolved_home.is_dir():
+                    real_home = resolved_home
+            except OSError:
+                pass
         if pdir.exists():
             shutil.rmtree(pdir)
         _create_profile_dirs(profile, self.root)
+        link_user_folders(profile, self.root, real_home=real_home)

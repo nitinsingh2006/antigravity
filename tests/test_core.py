@@ -235,23 +235,55 @@ class TestCore(unittest.TestCase):
             root = Path(tmp) / "profiles"
             fake_real_home = Path(tmp) / "real_home"
             (fake_real_home / "Projects").mkdir(parents=True)
-            (fake_real_home / "Documents").mkdir(parents=True)
+            (fake_real_home / "MultiChat").mkdir()
             secret_file = fake_real_home / "Projects" / "my_app.py"
             secret_file.write_text("print('safe')\n", encoding="utf-8")
+            top_level_file = fake_real_home / "README.txt"
+            top_level_file.write_text("safe too\n", encoding="utf-8")
+            (fake_real_home / ".private").mkdir()
+            (fake_real_home / ".private" / "login.json").write_text("private", encoding="utf-8")
 
             profile = Profile(id=1, name="Profile 1")
             link_user_folders(profile, root=root, real_home=fake_real_home)
 
             prof_home = profile.home_dir(root)
             self.assertTrue((prof_home / "Projects").is_symlink())
-            self.assertTrue((prof_home / "Documents").is_symlink())
+            self.assertTrue((prof_home / "MultiChat").is_symlink())
+            self.assertTrue((prof_home / "README.txt").is_symlink())
             self.assertTrue((prof_home / "RealHome").is_symlink())
+            self.assertFalse((prof_home / ".private").exists())
             self.assertEqual((prof_home / "Projects" / "my_app.py").read_text(encoding="utf-8"), "print('safe')\n")
 
             # Resetting the profile must NEVER touch real user folders
             ProcessManager(root).reset_profile_data(profile)
             self.assertTrue(secret_file.is_file())
             self.assertEqual(secret_file.read_text(encoding="utf-8"), "print('safe')\n")
+            self.assertEqual(top_level_file.read_text(encoding="utf-8"), "safe too\n")
+            self.assertTrue((profile.home_dir(root) / "Projects").is_symlink())
+            self.assertTrue((profile.home_dir(root) / "README.txt").is_symlink())
+
+    def test_profile_sync_uses_realhome_and_does_not_overwrite_clashes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "profiles"
+            real_home = Path(tmp) / "real_home"
+            real_home.mkdir()
+            (real_home / "placement_project").mkdir()
+            (real_home / "placement_project" / "app.py").write_text("safe", encoding="utf-8")
+            (real_home / "clash.txt").write_text("real", encoding="utf-8")
+
+            profile = Profile(id=1, name="Profile 1")
+            link_user_folders(profile, root=root, real_home=real_home)
+            profile_home = profile.home_dir(root)
+            (profile_home / "clash.txt").unlink()
+            (profile_home / "clash.txt").write_text("profile", encoding="utf-8")
+            (real_home / "MultiChat").mkdir()
+
+            # This mirrors Create/Sync for an existing profile.  It must use
+            # RealHome rather than the launcher process's own HOME.
+            ensure_profile_count(LauncherConfig(profiles=[profile]), 1, root=root)
+
+            self.assertTrue((profile_home / "MultiChat").is_symlink())
+            self.assertEqual((profile_home / "clash.txt").read_text(encoding="utf-8"), "profile")
 
     def test_web_hub_cli_history_syncs_with_desktop_shared_pool(self) -> None:
         def init_db(path: Path, rows: list[tuple[str, str, str, str]]) -> None:
