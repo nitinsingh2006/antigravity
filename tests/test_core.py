@@ -16,6 +16,7 @@ from core import (
     build_desktop_command,
     build_hub_command,
     build_isolated_env,
+    choose_hub_port,
     ensure_browser_shims,
     ensure_profile_count,
     ensure_shared_history,
@@ -35,6 +36,13 @@ from core import (
 
 
 class TestCore(unittest.TestCase):
+    def test_busy_hub_port_selects_a_free_port(self) -> None:
+        blocked_port = 4401
+        profile = Profile(id=1, name="Profile 1", hub_port=blocked_port)
+        with mock.patch("core._hub_port_available", side_effect=lambda port: port != blocked_port):
+            chosen = choose_hub_port(profile)
+        self.assertEqual(chosen, blocked_port + 1)
+
     def test_windows_installer_requires_google_publisher_verification(self) -> None:
         installer = (Path(__file__).resolve().parents[1] / "install.ps1").read_text(encoding="utf-8")
         self.assertIn("Google.Antigravity", installer)

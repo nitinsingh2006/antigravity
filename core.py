@@ -8,6 +8,7 @@ import platform
 import re
 import shutil
 import signal
+import socket
 import sqlite3
 import ssl
 import subprocess
@@ -958,6 +959,29 @@ def parse_hub_url(text: str) -> Optional[str]:
     return None
 
 
+def _hub_port_available(port: int) -> bool:
+    """Return whether an IPv4 loopback port can be bound right now."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+
+
+def choose_hub_port(profile: Profile) -> int:
+    """Keep the preferred port when possible, otherwise select a free high port."""
+    preferred = profile.hub_port if 1024 <= profile.hub_port <= 65535 else 4400 + profile.id
+    for port in range(preferred, 65536):
+        if _hub_port_available(port):
+            return port
+    for port in range(10240, preferred):
+        if _hub_port_available(port):
+            return port
+    raise RuntimeError("No free localhost TCP port is available for Web Hub.")
+
+
 def redact_sensitive_text(text: str) -> str:
     """Remove localhost hub tokens and common credentials before showing logs."""
     text = re.sub(r"(#t=)[A-Za-z0-9_-]+", r"\1[REDACTED]", text)
@@ -1072,6 +1096,11 @@ class ProcessManager:
                 "Antigravity CLI ('agy') was not found on this system. "
                 "Install the 'agy' CLI to use Web Hub, or click 'Launch App' for Desktop mode."
             )
+
+        selected_port = choose_hub_port(profile)
+        if selected_port != profile.hub_port:
+            profile.hub_port = selected_port
+            save_config(cfg, self.root)
 
         _create_profile_dirs(profile, self.root)
         link_user_folders(profile, self.root)
