@@ -483,8 +483,17 @@ class MultiLauncherApp:
                     f"{profile.name} is already running as Desktop App. Stop it first to open Web Hub.",
                 )
                 return
-            url = self.pm.get_hub_url(profile) or f"http://localhost:{profile.hub_port}"
-            webbrowser.open(url)
+            # Never open bare localhost without token, even if hub is running
+            url = self.pm.get_hub_url(profile)
+            if url:
+                webbrowser.open(url)
+            else:
+                messagebox.showerror(
+                    "Web Hub URL Not Ready",
+                    f"{profile.name} Web Hub is starting but has not printed its tokenized URL yet.\n\n"
+                    "For security, the launcher will not open an unauthenticated localhost page.\n"
+                    "Wait a moment and click Web Hub again, or check the hub.log file for errors.",
+                )
             return
         cfg = self.cfg
 
@@ -492,7 +501,11 @@ class MultiLauncherApp:
             if err is not None:
                 messagebox.showerror("Web Hub Failed", str(err))
             else:
-                self._wait_and_open_hub(profile, attempts=40)
+                widgets = self._row_widgets.get(profile.id)
+                if widgets:
+                    widgets["status"].configure(text="◌ Starting Web Hub...", fg=AMBER)
+                # 90 seconds timeout: 90s / 0.25s = 360 attempts
+                self._wait_and_open_hub(profile, attempts=360)
             self._refresh_statuses()
 
         self._run_async(lambda: self.pm.launch_hub(cfg, profile), _done)
@@ -501,17 +514,30 @@ class MultiLauncherApp:
         url = self.pm.get_hub_url(profile)
         if url:
             webbrowser.open(url)
+            self._refresh_statuses()
             return
         if not self.pm.is_running(profile.id):
-            log_path = profile.profile_dir(DEFAULT_PROFILES_ROOT) / "hub.log"
-            details = log_path.read_text(encoding="utf-8", errors="ignore").strip() if log_path.is_file() else ""
-            messagebox.showerror("Web Hub Failed", details or "Web Hub exited unexpectedly.")
+            details = hub_failure_details(profile, DEFAULT_PROFILES_ROOT)
+            messagebox.showerror(
+                "Web Hub Failed",
+                f"{profile.name} Web Hub exited unexpectedly.\n\n"
+                + (f"Recent log (tokens/emails redacted):\n{details}" if details else "Check hub.log for details."),
+            )
             self._refresh_statuses()
             return
         if attempts > 0:
             self.win.after(250, lambda: self._wait_and_open_hub(profile, attempts - 1))
         else:
-            messagebox.showerror("Web Hub Timeout", f"Timed out waiting for {profile.name} Web Hub to start.")
+            details = hub_failure_details(profile, DEFAULT_PROFILES_ROOT)
+            messagebox.showerror(
+                "Web Hub Timeout",
+                f"{profile.name} Web Hub did not start within 90 seconds.\n\n"
+                "This can happen on slower systems or if the agy CLI has issues.\n"
+                "The Web Hub process is still running. Wait longer and click Web Hub again,\n"
+                "or Stop the profile and check hub.log for errors."
+                + (f"\n\nRecent log (tokens/emails redacted):\n{details}" if details else ""),
+            )
+            self._refresh_statuses()
 
     def _reset_profile(self, profile: Profile) -> None:
         if self.pm.is_running(profile.id):

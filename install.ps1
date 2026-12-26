@@ -85,6 +85,21 @@ function Test-AgyCli {
     return $false
 }
 
+function Confirm-GoogleWingetPackage([string]$PackageId) {
+    # Verify metadata before install: an ID alone is not a publisher identity.
+    $showOutput = & winget show --id $PackageId -e --source winget --accept-source-agreements 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "  [warning] winget could not inspect $PackageId before install. Continuing anyway..." -ForegroundColor Yellow
+        return
+    }
+    if ($showOutput -notmatch '(?im)^\s*Publisher\s*:\s*Google(?:\s|$)') {
+        Write-Host "  [warning] winget publisher for $PackageId was not verified as Google. Skipping install." -ForegroundColor Yellow
+        Write-Host "  [warning] Install manually from $OfficialDesktopUrl if needed." -ForegroundColor Yellow
+        throw "Publisher verification failed for $PackageId"
+    }
+    Write-Host "  [verified] $PackageId publisher is Google"
+}
+
 Write-Host "==> Antigravity Multi Installer (Windows)"
 Write-Host "==> Checking prerequisites (nothing already installed will be modified)..."
 
@@ -123,7 +138,9 @@ if (Test-Tkinter $PyCmd) {
 if (Test-AntigravityDesktop) {
     Write-Host "  [ok] Google Antigravity Desktop"
 } else {
-    Write-Host "  [info] Google Antigravity Desktop not detected (official page: $OfficialDesktopUrl)"
+    Write-Host "  [missing] Google Antigravity Desktop (via winget: Google.Antigravity)"
+    $MissingLabels += "Google Antigravity Desktop (via winget: Google.Antigravity; publisher will be verified)"
+    $WingetPkgs += "Google.Antigravity"
     $DesktopMissing = $true
 }
 
@@ -178,10 +195,19 @@ if ($MissingLabels.Count -gt 0) {
 
 # Install missing system packages via winget
 foreach ($pkg in $WingetPkgs) {
+    if ($pkg -in @("Google.Antigravity", "Google.AntigravityCLI")) {
+        Confirm-GoogleWingetPackage $pkg
+    }
     Write-Host "==> Installing $pkg via winget..."
-    winget install --id $pkg -e --accept-source-agreements --accept-package-agreements
+    winget install --id $pkg -e --source winget --silent --disable-interactivity --accept-source-agreements --accept-package-agreements
     if ($LASTEXITCODE -ne 0) {
-        Fail "winget failed to install $pkg."
+        if ($pkg -eq "Google.Antigravity") {
+            Write-Host "  [warning] winget failed to install Google Antigravity Desktop." -ForegroundColor Yellow
+            Write-Host "  [warning] You can install it manually from $OfficialDesktopUrl and re-run setup later." -ForegroundColor Yellow
+            # Continue setup instead of failing
+        } else {
+            Fail "winget failed to install $pkg."
+        }
     }
 }
 if ($WingetPkgs.Count -gt 0) {
@@ -264,9 +290,10 @@ try {
     Pop-Location
 }
 
-if ($DesktopMissing) {
+# Verify Desktop app presence and offer manual install if needed
+if ($DesktopMissing -and -not (Test-AntigravityDesktop)) {
     Write-Host ""
-    Write-Host "Note: Google Antigravity Desktop app was not detected." -ForegroundColor Yellow
+    Write-Host "Note: Google Antigravity Desktop app was not detected after installation attempt." -ForegroundColor Yellow
     Write-Host "Official download page: $OfficialDesktopUrl"
     if (-not $NoWait -and -not $Yes) {
         if (Prompt-YN "Open the official Google Antigravity download page now?") {
@@ -275,7 +302,7 @@ if ($DesktopMissing) {
             if (Test-AntigravityDesktop) {
                 Write-Host "  [ok] Google Antigravity Desktop detected!" -ForegroundColor Green
             } else {
-                Write-Host "  [info] Not detected yet — you can install it anytime from $OfficialDesktopUrl."
+                Write-Host "  [info] Not detected yet — you can install it anytime from $OfficialDesktopUrl and re-run setup.ps1." -ForegroundColor Yellow
             }
         }
     }

@@ -46,6 +46,19 @@ class TestGuiSmoke(unittest.TestCase):
 
                         self.assertTrue(responded["event_loop"], "Tkinter event loop did not respond during launch")
                         self.assertTrue(launch.called, "Desktop launch was not invoked")
+
+                    # Test: Web Hub without token URL never calls webbrowser.open
+                    profile = app.cfg.profiles[0]
+                    app.pm._procs[profile.id] = mock.Mock(poll=mock.Mock(return_value=None), pid=12345)
+                    app.pm._modes[profile.id] = "hub"
+                    # Mock get_hub_url to return None (no token available)
+                    with mock.patch.object(app.pm, "get_hub_url", return_value=None), \
+                         mock.patch("launcher.webbrowser") as mock_browser, \
+                         mock.patch("launcher.messagebox"):
+                        app._launch_hub(profile)
+                        root.update()
+                        # webbrowser.open should NOT be called without token URL
+                        mock_browser.open.assert_not_called()
                 finally:
                     if getattr(app, "_poll_after_id", None) is not None:
                         try:
