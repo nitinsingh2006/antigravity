@@ -255,6 +255,40 @@ def link_user_folders(
             pass
 
 
+# Caches that Antigravity/Chromium rebuild on demand. Cookies, Local Storage,
+# IndexedDB and keyrings are deliberately absent so logins survive.
+_CHROMIUM_CACHE_DIRS = (
+    "Cache",
+    "CachedData",
+    "Code Cache",
+    "GPUCache",
+    "DawnCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "GraphiteDawnCache",
+    "GrShaderCache",
+    "ShaderCache",
+)
+
+
+def _profile_cache_dirs(profile: Profile, root: Path) -> List[Path]:
+    """Return existing cache dirs of a profile, never reaching through a symlink."""
+    profile_dir = profile.profile_dir(root)
+    user_data = profile.user_data_dir(root)
+    candidates = [profile.home_dir(root) / ".cache"]
+    for base in (user_data, user_data / "Default"):
+        candidates.extend(base / name for name in _CHROMIUM_CACHE_DIRS)
+
+    found: List[Path] = []
+    for path in candidates:
+        chain = [path]
+        while chain[-1] != profile_dir:
+            chain.append(chain[-1].parent)
+        if path.is_dir() and not any(part.is_symlink() for part in chain):
+            found.append(path)
+    return found
+
+
 def shared_dir(root: Path = DEFAULT_PROFILES_ROOT) -> Path:
     """Return root directory for chat history & projects shared across profiles."""
     return root / "shared"
@@ -1077,6 +1111,20 @@ class ProcessManager:
             if self.stop(pid):
                 stopped += 1
         return stopped
+
+    def clear_profile_cache(self, profile: Profile) -> int:
+        """Delete only a stopped profile's temporary caches.
+
+        Returns the number of cache directories removed. Logins, settings and
+        shared history are left untouched.
+        """
+        if self.is_running(profile.id):
+            raise RuntimeError("Stop the profile before clearing its cache.")
+        caches = _profile_cache_dirs(profile, self.root)
+        for path in caches:
+            shutil.rmtree(path)
+        _create_profile_dirs(profile, self.root)
+        return len(caches)
 
     def reset_profile_data(self, profile: Profile) -> None:
         """Clear saved login/session data for a profile (must be stopped first)."""
