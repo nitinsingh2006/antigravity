@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from core import (
     IS_LINUX,
@@ -390,6 +391,54 @@ class TestCore(unittest.TestCase):
             (conv_dir / "aaa.db").write_bytes(b"")
             (conv_dir / "ignore.txt").write_bytes(b"")
             self.assertEqual(list_shared_conversation_ids(root), ["aaa", "bbb"])
+
+    def test_clear_profile_cache_keeps_logins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = Profile(id=1, name="Profile 1")
+            user_data = profile.user_data_dir(root)
+            cached = [
+                profile.home_dir(root) / ".cache" / "blob",
+                user_data / "Cache" / "blob",
+                user_data / "Default" / "GPUCache" / "blob",
+            ]
+            kept = [
+                user_data / "Default" / "Cookies",
+                user_data / "Default" / "Local Storage" / "data",
+                profile.home_dir(root) / ".gemini" / "antigravity" / "token",
+            ]
+            for path in cached + kept:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x", encoding="utf-8")
+
+            removed = ProcessManager(root).clear_profile_cache(profile)
+
+            self.assertEqual(removed, 3)
+            self.assertFalse(any(path.exists() for path in cached))
+            self.assertTrue(all(path.exists() for path in kept))
+            self.assertTrue((profile.home_dir(root) / ".cache").is_dir())
+
+    @unittest.skipIf(IS_WINDOWS, "symlinks need extra rights on Windows")
+    def test_clear_profile_cache_ignores_symlinked_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "profiles"
+            outside = Path(tmp) / "outside"
+            (outside / "Cache").mkdir(parents=True)
+            (outside / "Cache" / "keep").write_text("x", encoding="utf-8")
+            profile = Profile(id=1, name="Profile 1")
+            profile.user_data_dir(root).mkdir(parents=True)
+            (profile.user_data_dir(root) / "Default").symlink_to(outside)
+
+            ProcessManager(root).clear_profile_cache(profile)
+
+            self.assertTrue((outside / "Cache" / "keep").is_file())
+
+    def test_clear_profile_cache_refuses_running_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = ProcessManager(Path(tmp))
+            with mock.patch.object(manager, "is_running", return_value=True):
+                with self.assertRaises(RuntimeError):
+                    manager.clear_profile_cache(Profile(id=1, name="Profile 1"))
 
 
 if __name__ == "__main__":

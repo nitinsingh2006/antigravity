@@ -62,6 +62,7 @@
 - **Optional Shared Chat History & Projects** — Toggleable sync across profiles for `conversations/`, `brain/`, `annotations/`, `config/projects/`, and `conversation_summaries.db` (plus separate Desktop vs. Web Hub proto caches). Logins stay strictly isolated.
 - **↻ Refresh History** — Syncs stopped profiles and live-loads shared conversations into running Desktop profiles on Linux.
 - **1–50 Profiles + Custom Labels** — Create up to 50 profiles with editable reminder labels and clean `● Running` / `○ Stopped` indicators.
+- **Clear Cache** — Removes a stopped profile's temporary caches while keeping saved logins.
 - **Safe Lifecycle Controls** — **Launch All** (warns when launching more than 4 at once), **Stop**, **Stop All**, exit confirmation when profiles are still running, stale Chromium lock cleanup, and safe **Reset** (clears only that profile's login/session while keeping shared history and real user folders untouched).
 - **Real Folder Access** — Exposes your existing `Desktop`, `Documents`, `Downloads`, `Projects`, etc. (plus a `RealHome` shortcut) inside each isolated `HOME`.
 - **Auto-Detection & Desktop Shortcuts** — Automatically locates the Antigravity executable (with a one-time file picker fallback) and creates matching Desktop shortcuts/icons on Linux, macOS, and Windows.

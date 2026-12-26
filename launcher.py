@@ -41,8 +41,8 @@ class MultiLauncherApp:
     def __init__(self, root_win: tk.Tk) -> None:
         self.win = root_win
         self.win.title("Antigravity Multi-Launcher")
-        self.win.geometry("900x620")
-        self.win.minsize(780, 480)
+        self.win.geometry("980x620")
+        self.win.minsize(960, 480)
         self.win.configure(bg=BG)
 
         self.cfg: LauncherConfig = load_config(DEFAULT_PROFILES_ROOT)
@@ -54,6 +54,7 @@ class MultiLauncherApp:
 
         self.pm = ProcessManager(DEFAULT_PROFILES_ROOT)
         self._row_widgets: dict[int, dict[str, tk.Widget]] = {}
+        self._clearing: set[int] = set()
 
         self._build_ui()
         self._render_profiles()
@@ -391,6 +392,20 @@ class MultiLauncherApp:
         )
         reset_btn.pack(side=tk.RIGHT, padx=(4, 0))
 
+        cache_btn = tk.Button(
+            card,
+            text="Clear Cache",
+            command=lambda p=profile: self._clear_cache(p),
+            bg=BORDER,
+            fg=FG,
+            relief=tk.FLAT,
+            padx=8,
+            pady=3,
+            font=("Sans", 8),
+            cursor="hand2",
+        )
+        cache_btn.pack(side=tk.RIGHT, padx=(4, 0))
+
         hub_btn = tk.Button(
             card,
             text="Web Hub",
@@ -424,7 +439,11 @@ class MultiLauncherApp:
             "status": status_lbl,
             "toggle": toggle_btn,
             "hub": hub_btn,
+            "reset": reset_btn,
+            "cache": cache_btn,
         }
+        if profile.id in self._clearing:
+            self._set_row_enabled(profile.id, False)
 
     def _ensure_binary_path(self) -> bool:
         path_str = self.binary_var.get().strip() or self.cfg.binary_path.strip()
@@ -552,8 +571,40 @@ class MultiLauncherApp:
                 lambda _res, err: messagebox.showerror("Reset Failed", str(err)) if err else None,
             )
 
+    def _set_row_enabled(self, profile_id: int, enabled: bool) -> None:
+        widgets = self._row_widgets.get(profile_id, {})
+        for key in ("toggle", "hub", "reset", "cache"):
+            button = widgets.get(key)
+            if button is not None and button.winfo_exists():
+                button.configure(state="normal" if enabled else "disabled")
+
+    def _clear_cache(self, profile: Profile) -> None:
+        if self.pm.is_running(profile.id):
+            messagebox.showwarning("Profile Running", "Please stop this profile before clearing its cache.")
+            return
+        if not messagebox.askyesno(
+            "Clear Cache",
+            f"Clear temporary cache for {profile.name}? Saved logins are kept.",
+        ):
+            return
+        self._clearing.add(profile.id)
+        self._set_row_enabled(profile.id, False)
+
+        def _done(count, err: Optional[Exception]) -> None:
+            self._clearing.discard(profile.id)
+            self._set_row_enabled(profile.id, True)
+            if err is not None:
+                messagebox.showerror("Clear Cache Failed", str(err))
+            else:
+                messagebox.showinfo("Cache Cleared", f"Removed {count} cache folder(s) for {profile.name}.")
+
+        self._run_async(lambda: self.pm.clear_profile_cache(profile), _done)
+
     def _launch_all(self) -> None:
-        stopped = [p for p in self.cfg.profiles if not self.pm.is_running(p.id)]
+        stopped = [
+            p for p in self.cfg.profiles
+            if p.id not in self._clearing and not self.pm.is_running(p.id)
+        ]
         if len(stopped) > 4:
             ok = messagebox.askyesno(
                 "High RAM Warning",
