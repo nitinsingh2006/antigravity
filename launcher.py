@@ -517,27 +517,25 @@ class MultiLauncherApp:
             self._refresh_statuses()
             return
         if not self.pm.is_running(profile.id):
-            log_path = profile.profile_dir(DEFAULT_PROFILES_ROOT) / "hub.log"
-            details = log_path.read_text(encoding="utf-8", errors="ignore").strip() if log_path.is_file() else ""
+            details = hub_failure_details(profile, DEFAULT_PROFILES_ROOT)
             messagebox.showerror(
                 "Web Hub Failed",
                 f"{profile.name} Web Hub exited unexpectedly.\n\n"
-                + (f"Recent log:\n{details}" if details else "Check hub.log for details."),
+                + (f"Recent log (tokens/emails redacted):\n{details}" if details else "Check hub.log for details."),
             )
             self._refresh_statuses()
             return
         if attempts > 0:
             self.win.after(250, lambda: self._wait_and_open_hub(profile, attempts - 1))
         else:
-            log_path = profile.profile_dir(DEFAULT_PROFILES_ROOT) / "hub.log"
-            details = log_path.read_text(encoding="utf-8", errors="ignore")[-2000:].strip() if log_path.is_file() else ""
+            details = hub_failure_details(profile, DEFAULT_PROFILES_ROOT)
             messagebox.showerror(
                 "Web Hub Timeout",
                 f"{profile.name} Web Hub did not start within 90 seconds.\n\n"
                 "This can happen on slower systems or if the agy CLI has issues.\n"
                 "The Web Hub process is still running. Wait longer and click Web Hub again,\n"
                 "or Stop the profile and check hub.log for errors."
-                + (f"\n\nRecent log:\n{details}" if details else ""),
+                + (f"\n\nRecent log (tokens/emails redacted):\n{details}" if details else ""),
             )
             self._refresh_statuses()
 

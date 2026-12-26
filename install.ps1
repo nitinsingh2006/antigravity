@@ -85,6 +85,21 @@ function Test-AgyCli {
     return $false
 }
 
+function Confirm-GoogleWingetPackage([string]$PackageId) {
+    # Verify metadata before install: an ID alone is not a publisher identity.
+    $showOutput = & winget show --id $PackageId -e --source winget --accept-source-agreements 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "  [warning] winget could not inspect $PackageId before install. Continuing anyway..." -ForegroundColor Yellow
+        return
+    }
+    if ($showOutput -notmatch '(?im)^\s*Publisher\s*:\s*Google(?:\s|$)') {
+        Write-Host "  [warning] winget publisher for $PackageId was not verified as Google. Skipping install." -ForegroundColor Yellow
+        Write-Host "  [warning] Install manually from $OfficialDesktopUrl if needed." -ForegroundColor Yellow
+        throw "Publisher verification failed for $PackageId"
+    }
+    Write-Host "  [verified] $PackageId publisher is Google"
+}
+
 Write-Host "==> Antigravity Multi Installer (Windows)"
 Write-Host "==> Checking prerequisites (nothing already installed will be modified)..."
 
