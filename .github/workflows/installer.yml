@@ -47,7 +47,7 @@ jobs:
       - name: Run full installer (-y --no-wait)
         env:
           ANTIGRAVITY_MULTI_DIR: /tmp/antigravity-multi-test
-          ANTIGRAVITY_MULTI_REF: ${{ github.ref_name }}
+          ANTIGRAVITY_MULTI_REF: ${{ github.head_ref || github.ref_name }}
         run: |
           bash install.sh -y --no-wait
           # Verify idempotent re-run
@@ -68,7 +68,7 @@ jobs:
       - name: Run full installer (-y --no-wait)
         env:
           ANTIGRAVITY_MULTI_DIR: /tmp/antigravity-multi-test
-          ANTIGRAVITY_MULTI_REF: ${{ github.ref_name }}
+          ANTIGRAVITY_MULTI_REF: ${{ github.head_ref || github.ref_name }}
         run: |
           bash install.sh -y --no-wait
           bash install.sh -y --no-wait
@@ -89,7 +89,7 @@ jobs:
         shell: pwsh
         env:
           ANTIGRAVITY_MULTI_DIR: C:\temp\antigravity-multi-test
-          ANTIGRAVITY_MULTI_REF: ${{ github.ref_name }}
+          ANTIGRAVITY_MULTI_REF: ${{ github.head_ref || github.ref_name }}
         run: |
           .\install.ps1 -Yes -NoWait
           .\install.ps1 -Yes -NoWait
